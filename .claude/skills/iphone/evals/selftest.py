@@ -995,6 +995,292 @@ def test_button(t):
         t.has(out, "live")
 
 
+def pointers(ph):
+    return [e for e in ph.take_events() if e["kind"] == "pointer"]
+
+
+def asked(ph):
+    """The requests of virtual devices the phone got: (name, the buttons or the finger it named)."""
+    return [(e["name"], e["m"].get("buttons", e["m"].get("down"))) for e in ph.take_events() if e["kind"] == "hid"]
+
+
+def test_mouse(t):
+    """The virtual mouse: a real one to iOS, so its button is a tap where the pointer is, in any app."""
+    with t.phone(app=True) as ph:
+        app = ph.on_event.__self__
+        out, _ = t.run("status")
+        t.has(out, "mouse   virtual mouse and keyboard, AssistiveTouch on\n")
+        out, _ = t.run("hid")
+        t.eq(out, "devices    none made yet\nassistive  on\n", "nothing is made until asked for")
+        t.eq(ph.take_events(), [], "asking what there is makes nothing")
+        # A tap: the pointer goes to the place, the button goes down and up. The device is made by the first
+        # request, so the pointer is sent to its place once more.
+        shot = os.path.join(t.work, "mouse.jpg")
+        out, err = t.run("tap", "0.3", "0.93", "--mouse", "--shot", "--out", shot)
+        t.has(out, "tap 0.3000 0.9300 mouse sent\n")
+        t.has(out, "mouse.jpg 591x1280 changed=yes")
+        t.eq(err, "", "nothing to note")
+        t.eq(app.focus, True, "the field took the click")
+        t.eq(read(shot), ph.frames.truth, "the screen after the click")
+        events = ph.take_events()
+        t.eq([(e["name"], e["m"].get("buttons")) for e in events if e["kind"] == "hid"],
+             [("mouse", 0), ("mouse", 0), ("event", 1), ("event", 0)], "the pointer arrives, then the button by events")
+        e = [x for x in events if x["kind"] == "pointer"]
+        t.eq([(x["t"], x["x"], x["y"], x["via"]) for x in e], [("down", 0.3, 0.93, "app"), ("up", 0.3, 0.93, "app")])
+        t.ok(0.03 <= e[1]["at"] - e[0]["at"] < 1.0, "the button stays down for a moment")
+        out, _ = t.run("hid")
+        t.eq(out, "devices    mouse (0x100000a01)\nassistive  on\n")
+        t.eq(json.loads(t.run("hid", "--json")[0])["kinds"], ["mouse", "relative", "touch", "keyboard", "consumer"])
+        # What says the button: a report of the mouse itself, or an ordinary mouse beside it
+        t.run("tap", "0.5", "0.5", "--mouse", "--opt", "click=report")
+        t.eq(asked(ph), [("mouse", 0), ("mouse", 1), ("mouse", 0)], "the button in the mouse's own reports")
+        t.run("tap", "0.5", "0.5", "--mouse", "--opt", "click=relative")
+        t.eq(asked(ph), [("mouse", 0), ("relative", None), ("relative", None), ("relative", 1), ("relative", 0)],
+             "the button of the second mouse, made before it is pressed")
+        # A touch screen instead of a mouse: the finger says it all
+        t.run("tap", "0.25", "0.75", "--mouse", "--opt", "device=touch", "--opt", "builtIn=true")
+        events = ph.take_events()
+        t.eq([(e["name"], e["m"].get("down"), e["m"].get("builtIn")) for e in events if e["kind"] == "hid"],
+             [("touch", False, True), ("touch", False, True), ("touch", True, True), ("touch", False, True)])
+        t.eq([(x["t"], x["x"], x["y"]) for x in events if x["kind"] == "pointer"], [("down", 0.25, 0.75), ("up", 0.25, 0.75)])
+        out, _ = t.run("hid")
+        t.eq(out, "devices    mouse (0x100000a01), relative (0x100000a02), touch (0x100000a03)\nassistive  on\n")
+        # A long press and a drag
+        t.run("hold", "0.1", "0.2", "--mouse", "--ms", "400")
+        e = pointers(ph)
+        t.eq([x["t"] for x in e], ["down", "up"])
+        t.ok(e[1]["at"] - e[0]["at"] >= 0.35, "a long press holds")
+        out, _ = t.run("swipe", "0.5", "0.8", "0.5", "0.2", "--mouse", "--steps", "5", "--ms", "200")
+        t.has(out, "swipe 0.5000 0.8000 0.5000 0.2000 mouse sent")
+        e = pointers(ph)
+        t.eq([x["t"] for x in e], ["down"] + ["move"] * 5 + ["up"], "a drag")
+        ys = [x["y"] for x in e]
+        t.ok(abs(ys[0] - 0.8) < 1e-6 and abs(ys[3] - 0.44) < 1e-6 and ys[-2:] == [0.2, 0.2], "it moves evenly to the end point: %r" % ys)
+        t.run("swipe", "0.5", "0.8", "0.5", "0.2", "--mouse", "--steps", "2", "--opt", "click=report")
+        t.eq(asked(ph), [("mouse", 0), ("mouse", 1), ("mouse", 1), ("mouse", 1), ("mouse", 0)], "the button is held on the way")
+        # Pixels of a picture, as for a finger
+        t.run("tap", "250", "1500", "--of", "1000x2000", "--mouse")
+        e = pointers(ph)
+        t.eq((e[0]["x"], e[0]["y"]), (0.25, 0.75), "pixels of --of")
+        # The wheel
+        out, _ = t.run("scroll", "down", "4", "--x", "0.5", "--y", "0.4")
+        t.has(out, "scroll down x4 sent")
+        events = ph.take_events()
+        t.eq([(e["wheel"], e["pan"]) for e in events if e["kind"] == "wheel"], [(-1, 0)] * 4, "four notches down")
+        t.eq([(e["m"].get("x"), e["m"].get("y")) for e in events if e["kind"] == "hid"][0], (0.5, 0.4), "at the point")
+        t.run("scroll", "right")
+        t.eq([(e["wheel"], e["pan"]) for e in ph.take_events() if e["kind"] == "wheel"], [(0, 1)] * 3)
+        _, err = t.run("scroll", "sideways", code=1)
+        t.has(err, "scroll up|down|left|right")
+        _, err = t.run("scroll", "up", "--x", "0.5", code=1)
+        # The raw requests, answered with what was sent
+        out, _ = t.run("touch", "hid=mouse", "x=0.5", "y=0.5")
+        answer = json.loads(out)
+        t.eq((answer["device"], answer["sent"], answer["result"], answer["service"]), ("mouse", "00004000400000", "0x0", "0x100000a01"))
+        t.eq(json.loads(t.run("touch", "hid=relative", "dx=-2", "dy=300", "buttons=1", "wheel=-1")[0])["sent"], "01feff2c01ff")
+        t.eq(json.loads(t.run("touch", "hid=relative")[0])["sent"], "000000000000", "the button let go")
+        t.eq(json.loads(t.run("touch", '{"hid":"touch","x":1,"y":0,"down":true,"builtIn":true}')[0])["sent"], "0300ff7f0000")
+        t.run("touch", "hid=touch", "builtIn=true")
+        out, err = t.run("touch", "hid=dance", code=1)
+        t.has(out, '"error":"hid: mouse, relative, touch, event, scroll, keyboard, consumer, state, services, off, assistive"')
+        t.has(err, "answered with an error")
+        out, _ = t.run("hid", "services")
+        t.ok(any(x["class"] == "AppleMultitouchDevice" for x in json.loads(out)["services"]), "every input device of the phone")
+        ph.take_events()
+        # The devices go when asked
+        out, _ = t.run("hid", "off", "relative")
+        t.eq(out, "removed    relative\n")
+        out, _ = t.run("hid", "off")
+        t.eq(out, "removed    mouse, touch\n")
+        out, _ = t.run("hid", "off")
+        t.eq(out, "removed    nothing\n")
+        _, err = t.run("hid", "off", "banana", code=1)
+        t.has(err, "the phone could not do it: device: mouse, relative, touch, keyboard, consumer")
+        _, err = t.run("hid", "dance", code=1)
+        t.has(err, "hid [state|services]")
+        ph.take_events()
+        _, err = t.run("tap", "0.5", "0.5", "--mouse", "--opt", "click=twice", code=1)
+        t.has(err, "click=event, click=report or click=relative")
+        _, err = t.run("tap", "0.5", "0.5", "--mouse", "--opt", "device=pen", code=1)
+        t.has(err, "device=mouse (a mouse that names its place) or device=touch")
+        t.eq(ph.take_events(), [], "nothing was sent")
+    with t.phone(app=True) as ph:
+        app = ph.on_event.__self__
+        # Without AssistiveTouch an iPhone has no pointer: the mouse is made and nothing follows it
+        out, _ = t.run("hid", "assistive", "off")
+        t.eq(out, "assistive  off (was on)\n")
+        t.eq(ph.assistive, False)
+        out, _ = t.run("status")
+        t.has(out, "mouse   virtual mouse and keyboard, AssistiveTouch off (the mouse taps only with it on: iphone hid assistive on)")
+        out, _ = t.run("hid")
+        t.has(out, "assistive  off: an iPhone has a pointer only with AssistiveTouch on (iphone hid assistive on)")
+        out, err = t.run("tap", "0.3", "0.93", "--mouse", "--shot", "--out", os.path.join(t.work, "none.jpg"))
+        t.has(out, "changed=no")
+        t.has(err, "AssistiveTouch is off on the phone")
+        t.eq(app.focus, False, "nothing was tapped")
+        # The broadcast extension cannot reach the switch; the app can
+        _, err = t.run("hid", "assistive", "on", "--via", "screen", code=1)
+        t.has(err, "did not take the switch (the screen broadcast cannot reach it")
+        out, _ = t.run("hid", "assistive", "on")
+        t.eq(out, "assistive  on (was off)\n")
+        _, err = t.run("hid", "assistive", code=1)
+        ph.take_events()
+        # Through the screen broadcast: it answers in any app. Its button is an ordinary mouse beside the first.
+        ph.leaves_after = 0.3
+        t.run("button", "home", "--yes")
+        time.sleep(0.8)
+        _, err = t.run("tap", "0.5", "0.5", "--mouse", code=2)  # LiteBro is frozen: its address says nothing
+        t.eq(app.screen, "springboard")
+        ph.take_events()
+        shot = os.path.join(t.work, "back.jpg")
+        out, _ = t.run("tap", "0.18", "0.35", "--mouse", "--via", "screen", "--shot", "--out", shot)
+        t.has(out, "tap 0.1800 0.3500 mouse sent")
+        t.has(out, "changed=yes")
+        events = ph.take_events()
+        t.eq([(e["name"], e["via"]) for e in events if e["kind"] == "hid"],
+             [("mouse", "screen"), ("mouse", "screen"), ("relative", "screen"), ("relative", "screen"), ("relative", "screen"), ("relative", "screen")])
+        t.eq(app.screen, "start", "the click on LiteBro's icon opened it again")
+        out, _ = t.run("status")
+        t.has(out, "files   ok")
+        out, _ = t.run("hid", "--via", "screen")
+        t.eq(out, "devices    mouse (0x100000b01), relative (0x100000b02)\nassistive  on\n", "the extension has its own devices")
+        out, _ = t.run("hid")
+        t.eq(out, "devices    none made yet\nassistive  on\n", "LiteBro's own went when it left the screen")
+    with t.phone() as ph:
+        # The kernel refuses the device: the phone says what opening its maker gave
+        ph.hid_refused = "0xe00002c1"
+        _, err = t.run("tap", "0.5", "0.5", "--mouse", code=1)
+        t.has(err, "the phone could not do it: the kernel did not make the device (opening the kernel's maker of devices "
+                   "gave 0xe00002c1: not privileged, the right is not in this build's signature)")
+        out, _ = t.run("touch", "hid=mouse", code=1)
+        t.eq(json.loads(out), {"device": "mouse", "error": "the kernel did not make the device", "open": "0xe00002c1"})
+        # The extension's sandbox may refuse where the app is let
+        ph.hid_refused, ph.hid_screen = None, False
+        _, err = t.run("tap", "0.5", "0.5", "--mouse", "--via", "screen", code=1)
+        t.has(err, "0xe00002e2: not permitted, the sandbox of this build does not let it")
+        t.run("tap", "0.5", "0.5", "--mouse")
+    with t.phone(connect=False) as ph:
+        # The build before the virtual devices: it takes the request for nothing and says so
+        ph.hid = False
+        out, _ = t.run("connect", "--files", ph.files_url, "--screen", ph.screen_url)
+        t.has(out, "mouse   not in this build of LiteBro")
+        _, err = t.run("tap", "0.5", "0.5", "--mouse", code=1)
+        t.has(err, "this build of LiteBro has no virtual mouse and keyboard")
+        _, err = t.run("hid", code=1)
+        t.has(err, "has no virtual mouse and keyboard")
+        _, err = t.run("type", "abc", "--hid", "--via", "screen", code=1)
+        t.eq([e for e in ph.take_events() if e["kind"] != "hid"], [], "nothing came of it")
+    with t.phone(control=False) as ph:
+        _, err = t.run("tap", "0.5", "0.5", "--mouse", code=3)
+        t.has(err, "refused the touch (403)")
+        out, _ = t.run("status")
+        t.lacks(out, "mouse   ")
+
+
+def test_keys(t):
+    """The virtual keyboard and system keys: typing into whatever has the focus, Cmd+H, the volume."""
+    with t.phone(app=True) as ph:
+        app = ph.on_event.__self__
+        t.run("tap", "0.3", "0.93")  # the address field takes the keyboard
+        ph.take_events()
+        shot = os.path.join(t.work, "keys.jpg")
+        out, err = t.run("type", "Example.com/a?b=1", "--hid", "--shot", "--out", shot)
+        t.has(out, "type 17 characters by the keyboard sent\n")
+        t.has(out, "changed=yes")
+        t.eq(err, "note: the virtual keyboard stays attached for 30 s after its last key, and the on-screen keyboard is "
+                  "hidden meanwhile (iphone hid off removes it now).\n")
+        t.eq(app.field, "Example.com/a?b=1", "typed by the keys")
+        e = [x for x in ph.take_events() if x["kind"] == "hid"]
+        t.eq([(x["name"], x["m"]) for x in e], [("keyboard", {"hid": "keyboard", "text": "Example.com/a?b=1"})])
+        out, _ = t.run("hid")
+        t.eq(out, "devices    keyboard (0x100000a01)\nassistive  on\n")
+        # Keys by name, chords, a count
+        out, _ = t.run("key", "backspace", "--hid", "--count", "5")
+        t.has(out, "key backspace x5 by the keyboard sent")
+        t.eq(app.field, "Example.com/")
+        t.eq([(e["m"]["usages"], e["m"]["modifiers"]) for e in ph.take_events() if e["kind"] == "hid"], [([0x2A], 0)] * 5)
+        t.run("type", "x", "--hid", "--enter")
+        t.eq(app.url, "https://Example.com/x", "enter opened what was typed")
+        ph.take_events()
+        for chord, usages, modifiers in (("cmd+space", [0x2C], 8), ("Ctrl+Alt+Shift+F12", [0x45], 7), ("esc", [0x29], 0),
+                                         ("cmd+shift+3", [0x20], 10), ("left", [0x50], 0), ("cmd+[", [0x2F], 8), ("shift", [], 2)):
+            out, _ = t.run("key", chord, "--hid")
+            t.has(out, "key %s x1 by the keyboard sent" % chord.lower())
+            t.eq([(e["m"]["usages"], e["m"]["modifiers"]) for e in ph.take_events() if e["kind"] == "hid"], [(usages, modifiers)], chord)
+        t.run("key", "tab", "--hid", "--ms", "300")
+        t.eq([e["m"].get("ms") for e in ph.take_events() if e["kind"] == "hid"], [300])
+        _, err = t.run("key", "cmd+h+j", "--hid", code=1)
+        t.has(err, "one key in a chord")
+        _, err = t.run("key", "f13", "--hid", code=1)
+        t.has(err, "no such key: f13")
+        _, err = t.run("key", "escape", code=1)
+        t.has(err, "key <chord> --hid")
+        _, err = t.run("key", "enter", "--via", "screen", code=1)
+        # Text a keyboard has no keys for
+        t.run("tap", "0.3", "0.93")
+        ph.take_events()
+        out, err = t.run("type", "Привет, world! 👋\tok", "--hid")
+        t.has(out, "type 12 characters by the keyboard sent")
+        t.has(err, "note: the characters that have no key on a US keyboard were left out.")
+        t.eq(app.field, ", world! \tok")
+        _, err = t.run("type", "Привет", "--hid", code=1)
+        t.has(err, "nothing to type")
+        _, err = t.run("type", "abc", "--via", "screen", code=1)
+        t.has(err, "--via goes with --hid")
+        ph.take_events()
+        # A long text goes in pieces the phone types within its time
+        long = "".join("abcdefghij"[i % 10] for i in range(205))
+        t.run("type", "--file", t.write("long.txt", long + "\r\nend"), "--hid")
+        e = [x["m"]["text"] for x in ph.take_events() if x["kind"] == "hid"]
+        t.eq([len(x) for x in e], [80, 80, 49], "pieces of 80")
+        t.eq("".join(e), long + "\nend", "a line end of two characters is one enter")
+        # The keyboard goes by itself when unused (it hides the on-screen keyboard while attached)
+        out, _ = t.run("touch", "hid=keyboard", "usages=[41]", "keep=1")
+        t.eq(json.loads(out)["keptFor"], 1)
+        time.sleep(1.6)
+        out, _ = t.run("hid")
+        t.eq(out, "devices    none made yet\nassistive  on\n", "the keyboard went after its time")
+        t.run("key", "esc", "--hid")
+        out, _ = t.run("hid", "off", "keyboard")
+        t.eq(out, "removed    keyboard\n")
+        ph.take_events()
+        # System keys
+        out, err = t.run("button", "volup", "--hid")
+        t.has(out, "button volup by the keys sent")
+        t.eq([e["usage"] for e in ph.take_events() if e["kind"] == "consumer"], [0xE9])
+        t.run("button", "mute", "--hid")
+        t.run("button", "0xEA", "--hid")
+        t.eq([e["usage"] for e in ph.take_events() if e["kind"] == "consumer"], [0xE2, 0xEA])
+        _, err = t.run("button", "home", "--hid", code=1)
+        t.has(err, "button home takes LiteBro off the screen")
+        _, err = t.run("button", "547", "--hid", code=1)
+        t.has(err, "takes LiteBro off the screen")
+        _, err = t.run("button", "volume", "--hid", code=1)
+        t.has(err, "button home|side|volup|voldown|mute --hid")
+        _, err = t.run("button", "volup", code=1)
+        _, err = t.run("key", "cmd+h", "--hid", code=1)
+        t.has(err, "cmd+h is the Home screen: it takes LiteBro off the screen")
+        t.eq([e for e in ph.take_events() if e["kind"] != "hid"], [], "nothing was sent without --yes")
+        # Home by the keys, and a look at what the screen became
+        ph.leaves_after = None
+        shot = os.path.join(t.work, "home.jpg")
+        out, _ = t.run("key", "cmd+h", "--hid", "--yes", "--shot", "--out", shot)
+        t.has(out, "key cmd+h x1 by the keyboard sent")
+        t.has(out, "changed=yes")
+        t.eq(app.screen, "springboard")
+        t.eq(read(shot), ph.frames.truth, "the Home screen of iOS")
+        app.screen = "start"
+        app.changed()
+        time.sleep(0.4)
+        out, _ = t.run("button", "home", "--hid", "--yes", "--via", "screen")
+        t.has(out, "button home by the keys sent")
+        t.eq(app.screen, "springboard", "the Home key of the extension's own device")
+        t.eq([(e["usage"], e["via"]) for e in ph.take_events() if e["kind"] == "consumer"], [(0x40, "screen")])
+        app.screen = "start"
+        out, _ = t.run("button", "0x223", "--hid", "--yes")
+        t.eq(app.screen, "springboard", "AC Home by its number")
+
+
 def test_install(t):
     own = mock_phone.OWN_BUILD
     with t.phone() as ph:
@@ -1068,7 +1354,8 @@ def test_wait(t):
 
 
 TESTS = [test_help_and_misuse, test_connect, test_status, test_listing, test_reading, test_get, test_put, test_changes,
-         test_shot, test_watch, test_touch, test_look, test_own, test_page, test_text, test_button, test_install, test_wait]
+         test_shot, test_watch, test_touch, test_look, test_own, test_page, test_text, test_button, test_mouse, test_keys,
+         test_install, test_wait]
 
 
 def main():

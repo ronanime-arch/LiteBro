@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """A stand-in for the phone: the two servers LiteBro for iOS opens for a computer.
 
-Mirrors ios/LiteBro/Phone/FileShare.swift (files, _touch, _install; port 8080) and
-ios/Screen/SampleHandler.swift (pictures of the screen; port 8081) closely enough to test the helper
-scripts and to rehearse a task without the phone. Keep it in step with those two files: every place
-where it answers differently from the phone is a place where a helper bug can hide.
+Mirrors ios/LiteBro/Phone/FileShare.swift (files, _touch, _install; port 8080),
+ios/Screen/SampleHandler.swift (pictures of the screen; port 8081) and ios/Shared/VirtualHID.swift (the
+virtual mouse and keyboard of both) closely enough to test the helper scripts and to rehearse a task
+without the phone. Keep it in step with those files: every place where it answers differently from the
+phone is a place where a helper bug can hide.
 
 As a program it serves a small made-up phone until stopped:
     python mock_phone.py [--files-port N] [--screen-port N] [--no-control] [--read-only] [--old-build] [--log FILE]
+                         [--no-hid] [--hid-refused CODE] [--no-assistive]
 """
 import argparse
 import datetime
 import email.utils
 import io
 import json
+import math
 import os
 import plistlib
 import secrets
@@ -165,11 +168,19 @@ class MockPhone:
         self.dead_taps = False          # in-app fingers do nothing, as on the user's phone on 2026-11-27
         self.app_shot = True            # _remote/shot: LiteBro pictures its own screen (builds from 2026-11-28)
         self.leaves_after = 2.0         # s after Home or the side button until iOS freezes LiteBro; None: never
+        self.hid = not old_build        # the build knows the "hid" requests (VirtualHID.swift)
+        self.hid_refused = None         # the kernel makes no device: what opening its maker says, "0xe00002c1"
+        self.hid_screen = True          # the broadcast extension's sandbox lets it make devices too
+        self.hid_settle = 0.05          # s a new device takes to appear (about 1.3 s on a phone)
+        self.assistive = True           # AssistiveTouch is on: an iPhone has a pointer only with it
+        self.pointer = [0.5, 0.5, False]  # the pointer of the system: x, y, the primary button
+        self.devices = {"app": VirtualHID(self, "app"), "screen": VirtualHID(self, "screen")}
         self.log = log
         self._files = None
         self._frozen = None
         self._screen = None
         self._open = set()              # sockets of the requests being served
+        self._leaving = None            # the timer that freezes LiteBro after it left the screen
 
     # --- addresses ---
 
@@ -199,6 +210,9 @@ class MockPhone:
 
     def resume(self):
         """LiteBro on the screen with file access open: the files server answers (the same address)."""
+        timer, self._leaving = self._leaving, None
+        if timer:
+            timer.cancel()
         self._thaw()
         if not self._files:
             self._files = self._serve(FilesHandler, self.files_port)
@@ -209,6 +223,7 @@ class MockPhone:
         if not self._files:
             return
         self._stop_files()
+        self.devices["app"].off()       # LiteBro left the screen: its devices go (FileShare's observer)
         s = socket.socket()
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         for attempt in range(40):
@@ -224,6 +239,7 @@ class MockPhone:
 
     def close_access(self):
         """«Закрыть доступ», the end of its time, or the app closed: nothing listens, connections are refused."""
+        self.devices["app"].off()
         self._stop_files()
         self._thaw()
 
@@ -252,6 +268,7 @@ class MockPhone:
 
     def stop_broadcast(self):
         s, self._screen = self._screen, None
+        self.devices["screen"].off()
         if s:
             self.frames.close()
             s.shutdown()
@@ -281,9 +298,10 @@ class MockPhone:
                 self.on_event(e)
             except Exception as error:  # the made-up app must not take the server down
                 sys.stderr.write("mock app: %r\n" % (error,))
-        if e["kind"] == "button" and e.get("via") == "app" and self.leaves_after is not None:
+        if e["kind"] == "button" and (e.get("via") == "app" or e.get("real")) and self.leaves_after is not None and self._files:
             timer = threading.Timer(self.leaves_after, self.suspend)  # it still answers for a moment
             timer.daemon = True
+            self._leaving = timer
             timer.start()
         if e["kind"] == "install" and self.installs:
             timer = threading.Timer(0.5, self.close_access)  # TrollStore puts the build in LiteBro's place
@@ -534,6 +552,326 @@ def touch_event(m, via, old_build=False):
     return None
 
 
+HID_KINDS = ("mouse", "relative", "touch", "keyboard", "consumer")
+US_PLAIN = {"-": 0x2D, "=": 0x2E, "[": 0x2F, "]": 0x30, "\\": 0x31, ";": 0x33, "'": 0x34, "`": 0x35, ",": 0x36, ".": 0x37, "/": 0x38}
+US_SHIFT = {"!": 0x1E, "@": 0x1F, "#": 0x20, "$": 0x21, "%": 0x22, "^": 0x23, "&": 0x24, "*": 0x25, "(": 0x26, ")": 0x27,
+            "_": 0x2D, "+": 0x2E, "{": 0x2F, "}": 0x30, "|": 0x31, ":": 0x33, '"': 0x34, "~": 0x35, "<": 0x36, ">": 0x37, "?": 0x38}
+
+
+def us_key(c):
+    """VirtualHID.usKey: the key of a character on a US keyboard and whether Shift is held; None: no such key."""
+    a = ord(c) if len(c) == 1 else (10 if c == "\r\n" else 999)
+    if a > 127:
+        return None
+    if 97 <= a <= 122:
+        return a - 97 + 4, False
+    if 65 <= a <= 90:
+        return a - 65 + 4, True
+    if 49 <= a <= 57:
+        return a - 49 + 0x1E, False
+    table = {48: 0x27, 10: 0x28, 13: 0x28, 9: 0x2B, 32: 0x2C, 8: 0x2A, 127: 0x2A}
+    if a in table:
+        return table[a], False
+    if c in US_PLAIN:
+        return US_PLAIN[c], False
+    if c in US_SHIFT:
+        return US_SHIFT[c], True
+    return None
+
+
+def characters(text):
+    """A text as Swift counts it, near enough: a line end of two characters is one."""
+    out, i = [], 0
+    while i < len(text):
+        if text[i:i + 2] == "\r\n":
+            out.append("\r\n")
+            i += 2
+        else:
+            out.append(text[i])
+            i += 1
+    return out
+
+
+def swift_int(m, key, low, high, unless=0):
+    """VirtualHID.int: a whole number of the request, held inside its range; anything else is the default."""
+    v = m.get(key)
+    if isinstance(v, bool):
+        v = int(v)
+    if not (isinstance(v, (int, float)) and float(v).is_integer() and abs(v) < 2 ** 63):
+        v = unless
+    return min(max(int(v), low), high)
+
+
+def swift_double(m, key):
+    v = m.get(key)
+    return min(max(float(v), -10000.0), 10000.0) if isinstance(v, (int, float)) else 0.0
+
+
+def swift_unit(m, key):
+    v = m.get(key)
+    return min(max(float(v), 0.0), 1.0) if isinstance(v, (int, float)) else None
+
+
+def swift_flag(m, key):
+    v = m.get(key)
+    return bool(v) if flag(v) else None
+
+
+def word(v):
+    """0…1 as the 16 bits of an absolute axis, the low byte first (Swift rounds a half away from zero)."""
+    n = int(math.floor(v * 32767 + 0.5))
+    return [n & 0xFF, n >> 8]
+
+
+def step(v):
+    n = v & 0xFFFF
+    return [n & 0xFF, n >> 8]
+
+
+class VirtualHID:
+    """VirtualHID.swift in one process: LiteBro ("app") or its broadcast extension ("screen").
+
+    The devices are the kernel's, so what they send reaches the system from either process; what the system
+    does with a pointer is the made-up app's business (MockPhone.pointer, FakeApp)."""
+
+    def __init__(self, phone, via):
+        self.phone, self.via = phone, via
+        self.devices = {}       # kind -> {"made", "service", "class", "x", "y", "buttons", "held"}
+        self.count = 0
+        self.uses = {}
+        self.lock = threading.RLock()
+
+    def off(self):
+        with self.lock:
+            for kind in HID_KINDS:
+                self.remove(kind)
+
+    def remove(self, kind):
+        self.uses.pop(kind, None)
+        d = self.devices.pop(kind, None)
+        if d and d["held"] and kind in ("mouse", "relative", "touch"):
+            self.button(False)  # the device went with its button held: the system lets go
+
+    def keep(self, kind, seconds):
+        use = self.uses.get(kind, 0) + 1
+        self.uses[kind] = use
+
+        def gone():
+            with self.lock:
+                if self.uses.get(kind) == use:
+                    self.remove(kind)
+
+        timer = threading.Timer(seconds, gone)
+        timer.daemon = True
+        timer.start()
+
+    def request(self, name, m):
+        if name not in ("state", "services"):  # (asking what there is acts on nothing)
+            self.phone.event({"kind": "hid", "name": name, "m": m, "via": self.via})
+        with self.lock:
+            info = self.run(name, m)
+        # (JSONSerialization with sorted keys: no spaces)
+        return json.dumps(info, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+    # --- the system's side ---
+
+    def move(self, x, y):
+        ph = self.phone
+        if (ph.pointer[0], ph.pointer[1]) == (x, y):
+            return
+        ph.pointer[0], ph.pointer[1] = x, y
+        if ph.pointer[2]:
+            self.say("move")
+
+    def button(self, down):
+        ph = self.phone
+        if ph.pointer[2] == down:
+            return
+        ph.pointer[2] = down
+        self.say("down" if down else "up")
+
+    def say(self, t):
+        ph = self.phone
+        # Without AssistiveTouch an iPhone has no pointer: the mouse is there and nothing follows it
+        ph.event({"kind": "pointer", "t": t, "x": ph.pointer[0], "y": ph.pointer[1], "via": self.via,
+                  "real": True, "dead": not ph.assistive})
+
+    # --- VirtualHID.run ---
+
+    def device(self, kind, m, info):
+        ph = self.phone
+        built_in = kind == "touch" and swift_flag(m, "builtIn") is True
+        integrated = kind == "touch" and swift_flag(m, "integrated") is not False
+        made = "%s %s" % (built_in, integrated)
+        info["device"] = kind
+        d = self.devices.get(kind)
+        if d:
+            if d["made"] == made:
+                info["service"], info["class"] = d["service"], d["class"]
+                return d
+            self.remove(kind)
+        self.count += 1
+        refused = ph.hid_refused or (None if self.via == "app" or ph.hid_screen else "0xe00002e2")
+        if refused:
+            info["error"] = "the kernel did not make the device"
+            info["open"] = refused
+            return None
+        time.sleep(ph.hid_settle)
+        d = {"made": made, "service": "0x1000%05x" % (0xA00 + (0x100 if self.via == "screen" else 0) + self.count),
+             "class": "IOHIDEventDriver", "x": 0.5, "y": 0.5, "buttons": 0, "held": False}
+        self.devices[kind] = d
+        info["made"] = True
+        info["service"], info["class"] = d["service"], d["class"]
+        return d
+
+    def send(self, info, report):
+        info["reports"] = info.get("reports", 0) + 1
+        info["sent"] = "".join("%02x" % (b & 0xFF) for b in report)
+        info.setdefault("result", "0x0")
+
+    def chord(self, info, usages, modifiers):
+        for _ in range(4 if modifiers else 2):
+            self.send(info, [0] * 8)
+        info["sent"] = "00" * 8
+
+    def run(self, name, m):
+        ph = self.phone
+        info = {}
+        if name in ("state", "services"):
+            info = {"can": True, "kinds": list(HID_KINDS), "assistiveTouch": ph.assistive,
+                    "devices": {k: {"service": d["service"], "class": d["class"]} for k, d in self.devices.items()}}
+            if name == "services":
+                info["services"] = [{"class": "AppleMultitouchDevice", "id": "0x100000321", "Built-In": True,
+                                     "PrimaryUsagePage": 13, "PrimaryUsage": 4, "DisplayIntegrated": True}] + [
+                    {"class": d["class"], "id": d["service"], "Product": "LiteBro", "Transport": "USB"}
+                    for d in self.devices.values()]
+            return info
+        if name == "off":
+            one = m.get("device")
+            if "device" in m and one not in HID_KINDS:
+                return {"error": "device: " + ", ".join(HID_KINDS)}
+            gone = [k for k in HID_KINDS if (one is None or one == k) and k in self.devices]
+            for k in gone:
+                self.remove(k)
+            return {"removed": gone}
+        if name == "assistive":
+            on = swift_flag(m, "on")
+            if on is None:
+                return {"error": "on: true or false"}
+            was = ph.assistive
+            if self.via == "app":
+                ph.assistive = on  # (the extension's sandbox keeps the switch where it was)
+            ph.event({"kind": "assistive", "on": on, "via": self.via})
+            return {"was": was, "assistiveTouch": ph.assistive}
+        if name in ("mouse", "relative", "touch"):
+            d = self.device(name, m, info)
+            if not d:
+                return info
+            buttons = swift_int(m, "buttons", 0, 7)
+            x, y = swift_unit(m, "x"), swift_unit(m, "y")
+            d["x"], d["y"] = (d["x"] if x is None else x), (d["y"] if y is None else y)
+            if name == "mouse":
+                wheel, pan = swift_int(m, "wheel", -127, 127), swift_int(m, "pan", -127, 127)
+                self.send(info, [buttons] + word(d["x"]) + word(d["y"]) + [wheel, pan])
+                self.move(d["x"], d["y"])
+                if wheel or pan:
+                    ph.event({"kind": "wheel", "wheel": wheel, "pan": pan, "via": self.via, "real": True})
+                held = bool(buttons & 1)
+            elif name == "relative":
+                dx, dy = swift_int(m, "dx", -32767, 32767), swift_int(m, "dy", -32767, 32767)
+                wheel = swift_int(m, "wheel", -127, 127)
+                self.send(info, [buttons] + step(dx) + step(dy) + [wheel])
+                if dx or dy:
+                    self.move(min(max(ph.pointer[0] + dx / 1000.0, 0.0), 1.0), min(max(ph.pointer[1] + dy / 1000.0, 0.0), 1.0))
+                if wheel:
+                    ph.event({"kind": "wheel", "wheel": wheel, "pan": 0, "via": self.via, "real": True})
+                held = bool(buttons & 1)
+            else:
+                down = swift_flag(m, "down") or False
+                near = swift_flag(m, "range")
+                near = down if near is None else near
+                self.send(info, [(1 if down else 0) | (2 if near else 0), 0] + word(d["x"]) + word(d["y"]))
+                self.move(d["x"], d["y"])
+                held = down
+            if held != d["held"]:
+                d["held"] = held
+                self.button(held)
+            info["assistiveTouch"] = ph.assistive
+            return info
+        if name in ("event", "scroll"):
+            kind = m.get("of") if m.get("of") in HID_KINDS else "mouse"
+            if kind not in ("mouse", "relative"):
+                return {"error": "of: mouse or relative"}
+            d = self.device(kind, m, info)
+            if not d:
+                return info
+            if name == "scroll":
+                e = {"kind": "wheel", "dx": swift_double(m, "dx"), "dy": swift_double(m, "dy"),
+                     "phase": swift_int(m, "phase", 0, 255), "via": self.via, "real": self.via == "app"}
+                ph.event(e)
+            else:
+                buttons = swift_int(m, "buttons", 0, 7)
+                changed = (buttons ^ d["buttons"]) & 1
+                d["buttons"] = buttons
+                # The extension's sandbox keeps it from the HID event system: its events go nowhere
+                if changed and self.via == "app":
+                    self.button(bool(buttons & 1))
+            info["dispatched"] = True
+            info["sender"] = d["service"]
+            info["assistiveTouch"] = ph.assistive
+            return info
+        if name == "keyboard":
+            d = self.device("keyboard", m, info)
+            if not d:
+                return info
+            if isinstance(m.get("text"), str):
+                all_of = characters(m["text"])
+                typed, skipped, text = 0, 0, ""
+                for c in all_of[:100]:
+                    key = us_key(c)
+                    if key is None:
+                        skipped += 1
+                        continue
+                    self.chord(info, [key[0]], 2 if key[1] else 0)
+                    typed += 1
+                    text += "\n" if c in ("\r", "\r\n") else c
+                info.update(typed=typed, skipped=skipped, rest=max(len(all_of) - 100, 0))
+                if text:
+                    ph.event({"kind": "keys", "text": text, "via": self.via, "real": True})
+            else:
+                usages = m.get("usages")
+                usages = [int(u) for u in usages] if isinstance(usages, list) and all(whole(u) or isinstance(u, bool) for u in usages) else []
+                usages = [u for u in usages if 1 <= u <= 255][:6]
+                modifiers = swift_int(m, "modifiers", 0, 255)
+                if not usages and not modifiers:
+                    return {"error": "text, or usages and modifiers"}
+                self.chord(info, usages, modifiers)
+                ph.event({"kind": "chord", "usages": usages, "modifiers": modifiers, "via": self.via, "real": True})
+                if modifiers & 0x88 and usages == [0x0B]:  # Cmd+H of a hardware keyboard: the Home screen
+                    ph.event({"kind": "button", "button": "home", "via": self.via, "real": True})
+            seconds = swift_int(m, "keep", 1, 600, 30)
+            self.keep("keyboard", seconds)
+            info["keptFor"] = seconds
+            return info
+        if name == "consumer":
+            usage = swift_int(m, "usage", 0, 0x29C)
+            if not usage:
+                return {"error": "usage: 1…668 of the Consumer page"}
+            d = self.device("consumer", m, info)
+            if not d:
+                return info
+            self.send(info, [usage & 0xFF, usage >> 8])
+            self.send(info, [0, 0])
+            ph.event({"kind": "consumer", "usage": usage, "via": self.via, "real": True})
+            if usage in (0x40, 0x223, 0x30):  # Menu and AC Home: the Home screen; Power: the side button
+                ph.event({"kind": "button", "button": "side" if usage == 0x30 else "home", "via": self.via, "real": True})
+            seconds = swift_int(m, "keep", 1, 600, 30)
+            self.keep("consumer", seconds)
+            info["keptFor"] = seconds
+            return info
+        return {"error": "hid: mouse, relative, touch, event, scroll, keyboard, consumer, state, services, off, assistive"}
+
+
 URL_OK = set(string.ascii_letters + string.digits + "-._~:/?#[]@!$&'()*+,;=%")
 # FileShare.ownBuild: the one build a command from the computer may install
 OWN_BUILD = "https://github.com/ronanime-arch/LiteBro/releases/download/ios/LiteBro-PC-install.tipa"
@@ -603,6 +941,8 @@ class FilesHandler(Handler):
             if not ph.control:
                 return self.respond(403)
             m = self.json_body(body) if method == "POST" else None
+            if m is not None and ph.hid and isinstance(m.get("hid"), str):
+                return self.respond(200, [("Content-Type", "application/json")], ph.devices["app"].request(m["hid"], m))
             if m is not None:
                 e = touch_event(m, "app", ph.old_build)
                 if e == CRASH:
@@ -622,8 +962,9 @@ class FilesHandler(Handler):
                 self.respond(204)
                 return ph.event(e) if e else None
             # Anything else, a HEAD too, gets the report with its body
+            report = '{"available":true,"simple":true,"withType":true,"bks":true,"recipes":["trollvnc"]%s}'
             return self.respond(200, [("Content-Type", "application/json")],
-                                b'{"available":true,"simple":true,"withType":true,"bks":true,"recipes":["trollvnc"]}')
+                                (report % (',"hid":true' if ph.hid else "")).encode("utf-8"))
         if f is None:
             drop_upload()
             return self.respond(404)
@@ -891,6 +1232,8 @@ class ScreenHandler(Handler):
             m = self.json_body(body)
             if not ph.control or m is None:
                 return self.respond(403)
+            if ph.hid and isinstance(m.get("hid"), str):
+                return self.respond(200, [("Content-Type", "application/json")], ph.devices["screen"].request(m["hid"], m))
             e = touch_event(m, "screen", ph.old_build)  # the extension's sandbox keeps it from the HID system: no effect
             if e == CRASH:
                 self.close_connection = True
@@ -966,7 +1309,9 @@ class FakeApp:
     """A made-up LiteBro on the made-up phone, so a tap, a text or a button visibly does something.
 
     One screen at a time: the start page with tiles, a page of a site, the system Home screen. In-app taps
-    hit the boxes; system-wide finger events do nothing, as on the real phone (iOS 16 drops them). Every
+    hit the boxes; system-wide finger events do nothing, as on the real phone (iOS 16 drops them). The
+    button of a virtual mouse taps where the pointer is, on the Home screen too (LiteBro's icon there opens
+    it again), while AssistiveTouch is on; a virtual keyboard types into the focused field. Every
     change of the screen is a short run of frames, as an animation is: the last one is the screen at rest.
     """
 
@@ -989,6 +1334,7 @@ class FakeApp:
     # Boxes in 0…1 of the screen: x, y, w, h
     ADDRESS = (0.05, 0.90, 0.72, 0.06)
     GO = (0.80, 0.90, 0.15, 0.06)
+    ICON = (0.08, 0.30, 0.2, 0.1)   # LiteBro on the Home screen
 
     def tile_box(self, i):
         return (0.08 + 0.30 * i, 0.18, 0.24, 0.12)
@@ -1001,7 +1347,7 @@ class FakeApp:
         extra = [] if moving is None else [(0.0, 0.45 + 0.01 * moving, 1.0, 0.03, "... moving ...", (120, 90, 20))]
         if self.screen == "springboard":
             return jpeg(["9:41", "", "Home screen of iOS", "(LiteBro is not on the screen)"], size=size, background=(10, 40, 80),
-                        boxes=[(0.08, 0.30, 0.2, 0.1, "LiteBro", (90, 60, 160)), (0.38, 0.30, 0.2, 0.1, "TrollStore", (40, 120, 60))] + extra)
+                        boxes=[self.ICON + ("LiteBro", (90, 60, 160)), (0.38, 0.30, 0.2, 0.1, "TrollStore", (40, 120, 60))] + extra)
         boxes = [self.ADDRESS + (("| " if self.focus else "") + (self.field or "Search or address"), (50, 50, 60) if not self.focus else (30, 70, 120)),
                  self.GO + ("Go", (40, 110, 60))]
         if self.screen == "start":
@@ -1076,13 +1422,77 @@ class FakeApp:
         self.url = text if "://" in text else "https://" + text
         self.screen, self.field, self.focus = "page", self.url, False
 
+    def tap(self, x, y):
+        """A finger went down and up at a point of LiteBro's screen."""
+        before = (self.screen, self.url, self.field, self.focus)
+        if self.inside(self.ADDRESS, x, y):
+            self.focus = True
+            if self.screen == "page":
+                self.field = ""
+        elif self.inside(self.GO, x, y):
+            self.go(self.field)
+        elif self.screen == "start":
+            for i, (_, url) in enumerate(self.TILES):
+                if self.inside(self.tile_box(i), x, y):
+                    self.go(url)
+                    break
+            else:
+                self.focus = False
+        else:
+            self.focus = False
+        if before != (self.screen, self.url, self.field, self.focus):
+            self.changed()  # a tap on nothing changes nothing
+
+    def typed(self, text):
+        """Text into the address field while it has the keyboard; a line end opens what is written."""
+        if not self.focus:
+            return
+        if text == "\b":
+            self.field = self.field[:-1]
+        elif "\n" in text:
+            self.field += text.replace("\n", "")
+            self.go(self.field)
+        else:
+            self.field += text
+        self.changed()
+
     def on_event(self, e):
         with self.lock:
             if e["kind"] == "button":
-                if e["via"] == "app" and self.screen != "springboard":
+                if (e["via"] == "app" or e.get("real")) and self.screen != "springboard":
                     if e["button"] == "home":
                         self.screen, self.focus = "springboard", False
                         self.changed()
+                return
+            if e["kind"] == "pointer":
+                # The button of a virtual mouse: a tap wherever the pointer is, whichever process sent it
+                if e["dead"]:
+                    return
+                if e["t"] == "down":
+                    self.down = (e["x"], e["y"])
+                if e["t"] != "up" or not self.down:
+                    return
+                x, y = self.down
+                self.down = None
+                if abs(e["x"] - x) > 0.03 or abs(e["y"] - y) > 0.03:
+                    return  # a drag: nothing here scrolls
+                if self.screen != "springboard":
+                    return self.tap(x, y)
+                if self.inside(self.ICON, x, y):
+                    self.screen = "start"  # LiteBro comes back to the screen and answers again
+                    self.phone.resume()
+                    self.changed()
+                return
+            if e["kind"] in ("keys", "chord"):
+                # A hardware keyboard types into whatever has the focus on the screen
+                if self.screen == "springboard":
+                    return
+                if e["kind"] == "keys":
+                    return self.typed(e["text"])
+                if e["usages"] == [0x28] and not e["modifiers"]:
+                    return self.typed("\n")
+                if e["usages"] == [0x2A] and not e["modifiers"]:
+                    return self.typed("\b")
                 return
             if self.screen == "springboard" or e.get("via") != "app":
                 return
@@ -1095,16 +1505,7 @@ class FakeApp:
                     self.changed()
                 return
             if e["kind"] == "type":
-                if not self.focus:
-                    return
-                if e["text"] == "\b":
-                    self.field = self.field[:-1]
-                elif "\n" in e["text"]:
-                    self.field += e["text"].replace("\n", "")
-                    self.go(self.field)
-                else:
-                    self.field += e["text"]
-                return self.changed()
+                return self.typed(e["text"])
             if e["kind"] != "finger" or not e["inApp"] or self.phone.dead_taps:
                 return
             if e["t"] == "down":
@@ -1116,24 +1517,7 @@ class FakeApp:
             self.down = None
             if abs(e["x"] - x) > 0.03 or abs(e["y"] - y) > 0.03:
                 return  # a swipe: this app has nothing to scroll
-            before = (self.screen, self.url, self.field, self.focus)
-            if self.inside(self.ADDRESS, x, y):
-                self.focus = True
-                if self.screen == "page":
-                    self.field = ""
-            elif self.inside(self.GO, x, y):
-                self.go(self.field)
-            elif self.screen == "start":
-                for i, (_, url) in enumerate(self.TILES):
-                    if self.inside(self.tile_box(i), x, y):
-                        self.go(url)
-                        break
-                else:
-                    self.focus = False
-            else:
-                self.focus = False
-            if before != (self.screen, self.url, self.field, self.focus):
-                self.changed()  # a tap on nothing changes nothing
+            self.tap(x, y)
 
 
 LOG = ("\n===== launch 2026-11-26 15:40:02 +0000 =====\n"
@@ -1209,6 +1593,9 @@ def main():
     p.add_argument("--old-build", action="store_true", help="the build without GET frame: pictures only while watched")
     p.add_argument("--dead-taps", action="store_true", help="in-app fingers do nothing, as on the user's phone on 2026-11-27")
     p.add_argument("--magnifier", action="store_true", help="TrollStore's URL scheme is off: _install answers 409")
+    p.add_argument("--no-hid", action="store_true", help="the build before the virtual mouse and keyboard")
+    p.add_argument("--hid-refused", metavar="CODE", help="the kernel makes no virtual device: what opening its maker says, e.g. 0xe00002c1")
+    p.add_argument("--no-assistive", action="store_true", help="AssistiveTouch is off: the virtual mouse has no pointer")
     p.add_argument("--scene", choices=["crashed"], help="what happened on the made-up phone before")
     p.add_argument("--idle", type=float, default=10.0, help="old build: seconds without a picture before the stream ends")
     p.add_argument("--log", help="append every request of the computer that acts to this file, one JSON per line")
@@ -1224,6 +1611,9 @@ def main():
                       files_token=a.files_token, screen_token=a.screen_token)
     phone.dead_taps = a.dead_taps
     phone.magnifier = a.magnifier
+    phone.hid = phone.hid and not a.no_hid
+    phone.hid_refused = a.hid_refused
+    phone.assistive = not a.no_assistive
     FakeApp(phone)
     phone.start(broadcast=not a.no_broadcast)
     urls = {"files": phone.files_url, "screen": phone.screen_url, "root": root}

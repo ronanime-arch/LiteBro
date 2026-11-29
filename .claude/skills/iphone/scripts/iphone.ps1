@@ -69,6 +69,19 @@ menu "...", "Access from PC" (files: port 8080 or 8082-8089, screen: port 8081).
     for tap, hold, swipe: --system sends a system-wide finger, --opt key=value passes an option of the
     touch request (recipe, masks, sender, ...), --of WxH says what the pixels are of
 
+  The virtual mouse and keyboard: devices the phone makes for itself and takes for real ones. The button of
+  a mouse is a tap where the pointer is, in any app; an iPhone has the pointer only with AssistiveTouch on.
+  tap, hold, swipe ... --mouse   the same gestures by the mouse (--opt device=touch: by a touch screen;
+                               --opt click=event|report|relative: what says the button)
+  scroll up|down|left|right [N] [--x X --y Y]      the wheel of the mouse, N notches (3), at a point
+  type <text> --hid            the text by the keys of a US keyboard, into whatever has the focus
+  key <chord> --hid [--count N]            cmd+h (Home, with --yes), cmd+space, enter, esc, tab, left, f5 ...
+  button home|side|volup|voldown|mute --hid        a system key (home and side with --yes)
+  hid [state|services]         what is made and whether AssistiveTouch is on (services: every input device)
+  hid off [device]             remove the devices (a keyboard hides the on-screen one while attached)
+  hid assistive on|off         the switch of AssistiveTouch
+    --via screen sends any of these through the screen broadcast, which answers in any app
+
   log [--tail 60] [--launch]   LiteBro's own log on the phone (--launch: the last launch, and the one before
                                it when that one did not finish)
   install                      TrollStore installs LiteBro's released build (the "ios" release): the whole-phone
@@ -97,6 +110,24 @@ $NeverNumber = 2147483647   # no picture has this number: asking after it brings
 $PollWait = 0.12     # how often the screen is asked while it is followed
 $OwnSettle = 0.8     # s after an action before LiteBro pictures its own screen
 $NoOwn = 'this build of LiteBro cannot picture its own screen: update it on the phone (iphone install), or use the screen broadcast (iphone connect <the screen address from the phone>)'
+# The virtual mouse and keyboard (VirtualHID.swift)
+$NoHidWords = 'this build of LiteBro has no virtual mouse and keyboard: update it on the phone (iphone install), then open access again'
+$AssistiveOffWords = 'note: AssistiveTouch is off on the phone, and an iPhone has a pointer only with it: the mouse moved nothing. Switch it on: iphone hid assistive on (or Settings, Accessibility, Touch, AssistiveTouch).'
+$LeavesWords = ' takes LiteBro off the screen: files, taps and text stop answering until the person opens LiteBro again, and nothing from the computer can bring it back. Add --yes to send it.'
+$DeviceSettle = 0.5  # s a device just made is given before it is used
+$HidKinds = @('mouse', 'relative', 'touch', 'keyboard', 'consumer')
+# The keys of a US keyboard by name: usages of the Keyboard page (names are told apart letter by letter)
+$KeyUsages = New-Object 'System.Collections.Generic.Dictionary[string,int]'
+foreach ($KeyEntry in @(@('enter', 0x28), @('return', 0x28), @('esc', 0x29), @('escape', 0x29), @('backspace', 0x2A), @('tab', 0x2B), @('space', 0x2C),
+        @('delete', 0x4C), @('right', 0x4F), @('left', 0x50), @('down', 0x51), @('up', 0x52),
+        @('home', 0x4A), @('end', 0x4D), @('pageup', 0x4B), @('pagedown', 0x4E),
+        @('-', 0x2D), @('=', 0x2E), @('[', 0x2F), @(']', 0x30), @('\', 0x31), @(';', 0x33), @("'", 0x34), @('`', 0x35), @(',', 0x36), @('.', 0x37), @('/', 0x38))) {
+    $KeyUsages[[string]$KeyEntry[0]] = [int]$KeyEntry[1]
+}
+$ModifierBits = New-Object 'System.Collections.Generic.Dictionary[string,int]'
+foreach ($KeyEntry in @(@('ctrl', 1), @('control', 1), @('shift', 2), @('alt', 4), @('option', 4), @('cmd', 8), @('command', 8))) {
+    $ModifierBits[[string]$KeyEntry[0]] = [int]$KeyEntry[1]
+}
 $Clock = [System.Diagnostics.Stopwatch]::StartNew()
 $AnsweredFrom = @{}   # host:port that answered in this run: a connection to it may be one kept from before
 
@@ -1538,6 +1569,19 @@ function Run-Steps($steps, $box) {
         } elseif ($step.Kind -eq 'remote') {
             $r = Remote-Call $step.Name $step.Payload 0
             if (-not $box.Has) { $box.Met = $r.Answer; $box.Has = $true }
+        } elseif ($step.Kind -eq 'hid' -or $step.Kind -eq 'arrive') {
+            # A request of a virtual device. One that only brings a device to its place ("arrive") is sent again
+            # when the device turns out to be made by it: the first report of a new device can come before the
+            # system listens. What the answers told is left in $box.Told, the last word of each.
+            $answer = Hid-Call $step.Server $step.Name $step.Payload
+            $fresh = Field $answer 'made'
+            if ($step.Kind -eq 'arrive' -and $fresh) {
+                Wait-Seconds $DeviceSettle
+                $answer = Hid-Call $step.Server $step.Name $step.Payload
+            }
+            foreach ($word in @('assistiveTouch', 'keptFor')) {
+                if (Has-Field $answer $word) { $box.Told[$word] = Field $answer $word }
+            }
         }
     }
 }
@@ -1967,11 +2011,241 @@ function Acted($opt, $steps, [string]$label, [string]$more, $box, [bool]$own) {
     }
 }
 
-function New-Box { return @{ Met = $null; Has = $false } }
+function New-Box { return @{ Met = $null; Has = $false; Told = @{} } }
 function New-Steps { return ,(New-Object System.Collections.Generic.List[object]) }
 
+# --- the virtual mouse and keyboard (VirtualHID.swift): devices the phone's kernel makes, real ones to iOS ---
+
+# What opening the kernel's maker of devices said when no device was made
+function Open-Words([string]$code) {
+    if ($code -ceq '0xe00002c1') { return ": not privileged, the right is not in this build's signature" }
+    if ($code -ceq '0xe00002e2') { return ': not permitted, the sandbox of this build does not let it' }
+    if ($code -ceq '0x0') { return ': opening is allowed, so the kernel turned down the device itself' }
+    return ''
+}
+
+# One request of a virtual device. Gives @{ Answer; Text }: the answer and its text as the phone sent it.
+function Hid-Raw($server, [string]$name, $payload) {
+    $r = Send-Request $server 'POST' ($server.Base + $name) ($Utf8.GetBytes((To-Json $payload))) @{ 'Content-Type' = 'application/json' } 0 $null
+    if ($r.Status -eq 403) {
+        Fail 3 'the phone refused the touch (403): touch control is not switched on with the screen permission, or the permission ran out'
+    }
+    if ($r.Status -eq 204) { Fail 1 $NoHidWords }   # a build that does not know the request does nothing and says so
+    Check-Status $r.Status 'hid' @(200)
+    $text = Text-Of-Bytes $r.Data
+    $got = From-Json $text
+    if (-not $got.Ok -or -not (Is-Object $got.Value) -or (Has-Field $got.Value 'available')) {
+        Fail 1 'the phone did not understand the request and did nothing'
+    }
+    return @{ Answer = $got.Value; Text = $text }
+}
+
+# The same, and a failure when the phone answers with an error. Gives the answer.
+function Hid-Call($server, [string]$name, $payload) {
+    $r = Hid-Raw $server $name $payload
+    $problem = Field $r.Answer 'error'
+    if ($problem) {
+        $why = [string]$problem
+        $open = Field $r.Answer 'open'
+        if ($open) { $why += " (opening the kernel's maker of devices gave " + $open + (Open-Words ([string]$open)) + ')' }
+        Fail 1 ('the phone could not do it: ' + $why)
+    }
+    return $r.Answer
+}
+
+function Hid-Step([string]$kind, $target, $payload) {
+    return @{ Kind = $kind; Server = $target.Server; Name = $target.Name; Payload = $payload }
+}
+
+function Copy-Request($from) {
+    $o = New-Object System.Collections.Specialized.OrderedDictionary
+    foreach ($k in @($from.get_Keys())) { $o[[string]$k] = $from[[string]$k] }
+    return $o
+}
+
+# The value of a key=value item as iphone.py reads it: JSON when it is JSON, else the text
+function Pair-Value([string]$value) {
+    return ,(From-Json (Json-Literal $value)).Value
+}
+
+# How the virtual mouse is driven: the device that points, what says its button, and the options that go
+# along in every request. Gives @{ Device; Click; Extra }.
+function Mouse-Plan($opt) {
+    $extra = New-Object System.Collections.Specialized.OrderedDictionary
+    $device = 'mouse'
+    $click = $null
+    if ($opt.ContainsKey('opt')) {
+        foreach ($pair in $opt['opt']) {
+            $at = $pair.IndexOf('=')
+            if ($at -le 0) { Fail 1 ('not key=value: ' + $pair) }
+            $key = $pair.Substring(0, $at)
+            if ($key -ceq 'device') { $device = Pair-Value ($pair.Substring($at + 1)) }
+            elseif ($key -ceq 'click') { $click = Pair-Value ($pair.Substring($at + 1)) }
+            else { $extra[$key] = Raw (Json-Literal ($pair.Substring($at + 1))) }
+        }
+    }
+    if (-not (($device -is [string]) -and ($device -ceq 'mouse' -or $device -ceq 'touch'))) {
+        Fail 1 '--opt device=mouse (a mouse that names its place) or device=touch (a touch screen)'
+    }
+    if ($null -eq $click) {
+        # An event of the device is the way icli found to work; the broadcast extension cannot send events,
+        # so there an ordinary mouse beside the first one holds the button
+        $click = 'relative'
+        if (-not $opt.ContainsKey('via') -or $opt['via'] -ceq 'app') { $click = 'event' }
+    }
+    if (-not (($click -is [string]) -and ($click -ceq 'event' -or $click -ceq 'report' -or $click -ceq 'relative'))) {
+        Fail 1 '--opt click=event, click=report or click=relative'
+    }
+    return @{ Device = $device; Click = $click; Extra = $extra }
+}
+
+# The report that puts the pointer (or the finger) at a point
+function Pointer-At($plan, $p, [bool]$held) {
+    $o = Copy-Request $plan.Extra
+    if ($plan.Device -ceq 'touch') {
+        $o['hid'] = 'touch'
+        $o['x'] = $p.X
+        $o['y'] = $p.Y
+        $o['down'] = $held
+    } else {
+        $buttons = 0
+        if ($held -and $plan.Click -ceq 'report') { $buttons = 1 }
+        $o['hid'] = 'mouse'
+        $o['x'] = $p.X
+        $o['y'] = $p.Y
+        $o['buttons'] = $buttons
+    }
+    return $o
+}
+
+# The request that presses or lets go the button
+function Pointer-Button($plan, $p, [bool]$held) {
+    if ($plan.Device -ceq 'touch' -or $plan.Click -ceq 'report') { return (Pointer-At $plan $p $held) }
+    $buttons = 0
+    if ($held) { $buttons = 1 }
+    $o = Copy-Request $plan.Extra
+    $o['hid'] = $plan.Click
+    $o['buttons'] = $buttons
+    return $o
+}
+
+# A press at the first point, the way through the rest, a release at the last
+function Pointer-Steps($target, $plan, $points, [double]$hold, [double]$pace) {
+    $steps = New-Steps
+    $first = $points[0]
+    $last = $points[$points.Count - 1]
+    $steps.Add((Hid-Step 'arrive' $target (Pointer-At $plan $first $false)))
+    if ($plan.Device -ceq 'mouse' -and $plan.Click -ceq 'relative') {
+        $o = Copy-Request $plan.Extra
+        $o['hid'] = 'relative'
+        $steps.Add((Hid-Step 'arrive' $target $o))
+    }
+    $steps.Add(@{ Kind = 'sleep'; Seconds = 0.08 })
+    $steps.Add((Hid-Step 'hid' $target (Pointer-Button $plan $first $true)))
+    for ($i = 1; $i -lt $points.Count; $i++) {
+        $p = $points[$i]
+        $steps.Add(@{ Kind = 'sleep'; Seconds = $pace })
+        $steps.Add((Hid-Step 'hid' $target (Pointer-At $plan $p $true)))
+    }
+    $steps.Add(@{ Kind = 'sleep'; Seconds = $hold })
+    $steps.Add((Hid-Step 'hid' $target (Pointer-Button $plan $last $false)))
+    return ,$steps
+}
+
+function Assistive-Note($box) {
+    if ($box.Told.ContainsKey('assistiveTouch') -and ($box.Told['assistiveTouch'] -is [bool]) -and -not $box.Told['assistiveTouch']) { Note $AssistiveOffWords }
+}
+
+function Keyboard-Note($box) {
+    if ($box.Told.ContainsKey('keptFor')) {
+        Note ('note: the virtual keyboard stays attached for ' + $box.Told['keptFor'] + ' s after its last key, and the on-screen keyboard is hidden meanwhile (iphone hid off removes it now).')
+    }
+}
+
+function Mouse-Gesture($opt, $points, [double]$hold, [double]$pace, [string]$label) {
+    $target = Touch-Target $opt
+    $plan = Mouse-Plan $opt
+    $steps = Pointer-Steps $target $plan $points $hold $pace
+    $box = New-Box
+    Acted $opt $steps ($label + ' mouse') '' $box $true
+    Assistive-Note $box
+}
+
+function Cmd-Scroll($argv) {
+    $a = Parse-Args $argv @('shot', 'app') @('out', 'of', 'via', 'x', 'y') $null
+    $use = 'scroll up|down|left|right [notches] [--x X --y Y]'
+    $way = ''
+    if ($a.Pos.Count -ge 1) { $way = [string]$a.Pos[0] }
+    $wheel = 0
+    $pan = 0
+    if ($way -ceq 'up') { $wheel = 1 } elseif ($way -ceq 'down') { $wheel = -1 } elseif ($way -ceq 'left') { $pan = -1 } elseif ($way -ceq 'right') { $pan = 1 } else { Fail 1 $use }
+    if ($a.Pos.Count -gt 2 -or ($a.Opt.ContainsKey('x') -ne $a.Opt.ContainsKey('y'))) { Fail 1 $use }
+    $count = 3
+    if ($a.Pos.Count -eq 2) {
+        $digits = [string]$a.Pos[1]
+        if ($digits -cnotmatch '\A[0-9]+\z') { Fail 1 ('not a number of notches: ' + $digits) }
+        $count = 100
+        if ($digits.Length -le 9) { $count = [Math]::Min([Math]::Max([int]::Parse($digits, $Inv), 1), 100) }
+    }
+    $place = New-Object System.Collections.Specialized.OrderedDictionary
+    $place['hid'] = 'mouse'
+    if ($a.Opt.ContainsKey('x')) {
+        $place['x'] = Coordinate $a.Opt['x'] 'w' $a.Opt
+        $place['y'] = Coordinate $a.Opt['y'] 'h' $a.Opt
+    }
+    $target = Touch-Target $a.Opt
+    $steps = New-Steps
+    $steps.Add((Hid-Step 'arrive' $target $place))
+    for ($i = 0; $i -lt $count; $i++) {
+        $o = New-Object System.Collections.Specialized.OrderedDictionary
+        $o['hid'] = 'mouse'
+        $o['wheel'] = $wheel
+        $o['pan'] = $pan
+        $steps.Add(@{ Kind = 'sleep'; Seconds = 0.03 })
+        $steps.Add((Hid-Step 'hid' $target $o))
+    }
+    $box = New-Box
+    Acted $a.Opt $steps ('scroll ' + $way + ' x' + $count) '' $box $true
+    Assistive-Note $box
+}
+
+# A whole number written in tens or as 0x..; 0 when it is neither
+function Usage-Number([string]$text) {
+    if ($text -cmatch '\A0x[0-9a-f]{1,8}\z') { return [Convert]::ToInt64($text.Substring(2), 16) }
+    if ($text -cmatch '\A[0-9]{1,9}\z') { return [long]::Parse($text, $Inv) }
+    return 0
+}
+
+# "cmd+shift+h" as the bits of the modifiers and the usage of the key (0: the modifiers alone).
+# Gives @{ Modifiers; Usage }.
+function Chord-Of([string]$text) {
+    $modifiers = 0
+    $usage = 0
+    foreach ($part in $text.ToLowerInvariant().Split('+')) {
+        if ($ModifierBits.ContainsKey($part)) {
+            $modifiers = $modifiers -bor $ModifierBits[$part]
+            continue
+        }
+        if ($usage -ne 0) { Fail 1 ('one key in a chord, the rest are cmd, ctrl, alt, shift: ' + $text) }
+        $code = 0
+        if ($part.Length -eq 1) { $code = [int][char]$part[0] }
+        if ($KeyUsages.ContainsKey($part)) { $usage = $KeyUsages[$part] }
+        elseif ($code -ge 97 -and $code -le 122) { $usage = $code - 97 + 4 }
+        elseif ($code -ge 49 -and $code -le 57) { $usage = $code - 49 + 0x1E }
+        elseif ($code -eq 48) { $usage = 0x27 }
+        elseif ($part -cmatch '\Af([1-9]|1[0-2])\z') { $usage = 0x3A + [int]::Parse($part.Substring(1), $Inv) - 1 }
+        else {
+            $shown = $part
+            if ($shown.Length -eq 0) { $shown = '+' }
+            Fail 1 ('no such key: ' + $shown + ' (a letter, a digit, enter esc backspace tab space delete left right up down home end pageup pagedown f1..f12, with cmd ctrl alt shift before it: cmd+h)')
+        }
+    }
+    if ($usage -eq 0 -and $modifiers -eq 0) { Fail 1 ('no key in: ' + $text) }
+    return @{ Modifiers = $modifiers; Usage = $usage }
+}
+
 function Cmd-Tap($argv, [bool]$hold) {
-    $a = Parse-Args $argv @('system', 'shot', 'app') @('ms', 'out', 'of', 'via') @('opt')
+    $a = Parse-Args $argv @('system', 'shot', 'app', 'mouse') @('ms', 'out', 'of', 'via') @('opt')
     $word = 'tap'
     $ms = 70.0
     if ($hold) { $word = 'hold'; $ms = 800.0 }
@@ -1979,6 +2253,12 @@ function Cmd-Tap($argv, [bool]$hold) {
     $x = Coordinate $a.Pos[0] 'w' $a.Opt
     $y = Coordinate $a.Pos[1] 'h' $a.Opt
     $ms = Opt-Number $a.Opt 'ms' $ms
+    if ($a.Opt.ContainsKey('mouse')) {
+        $points = New-Steps
+        $points.Add(@{ X = $x; Y = $y })
+        Mouse-Gesture $a.Opt $points ($ms / 1000.0) 0.0 ($word + ' ' + (F4 $x) + ' ' + (F4 $y))
+        return
+    }
     $target = Touch-Target $a.Opt
     $extra = Finger-Options $a.Opt
     $steps = New-Steps
@@ -1991,7 +2271,7 @@ function Cmd-Tap($argv, [bool]$hold) {
 }
 
 function Cmd-Swipe($argv) {
-    $a = Parse-Args $argv @('system', 'shot', 'app') @('ms', 'out', 'of', 'via', 'steps') @('opt')
+    $a = Parse-Args $argv @('system', 'shot', 'app', 'mouse') @('ms', 'out', 'of', 'via', 'steps') @('opt')
     if ($a.Pos.Count -ne 4) { Fail 1 'swipe <x1> <y1> <x2> <y2>' }
     $x1 = Coordinate $a.Pos[0] 'w' $a.Opt
     $y1 = Coordinate $a.Pos[1] 'h' $a.Opt
@@ -1999,6 +2279,17 @@ function Cmd-Swipe($argv) {
     $y2 = Coordinate $a.Pos[3] 'h' $a.Opt
     $ms = Opt-Number $a.Opt 'ms' 300.0
     $count = [Math]::Max(1, (Opt-Int $a.Opt 'steps' 12))
+    if ($a.Opt.ContainsKey('mouse')) {
+        $points = New-Steps
+        $points.Add(@{ X = $x1; Y = $y1 })
+        for ($i = 1; $i -le $count; $i++) {
+            $k = $i / [double]$count
+            if ($i -eq $count) { $points.Add(@{ X = $x2; Y = $y2 }) }
+            else { $points.Add(@{ X = ($x1 + ($x2 - $x1) * $k); Y = ($y1 + ($y2 - $y1) * $k) }) }
+        }
+        Mouse-Gesture $a.Opt $points 0.05 ($ms / 1000.0 / $count) ('swipe ' + (F4 $x1) + ' ' + (F4 $y1) + ' ' + (F4 $x2) + ' ' + (F4 $y2))
+        return
+    }
     $target = Touch-Target $a.Opt
     $extra = Finger-Options $a.Opt
     $steps = New-Steps
@@ -2026,11 +2317,46 @@ function Read-Text([string]$file) {
 }
 
 function Cmd-Type($argv) {
-    $a = Parse-Args $argv @('shot', 'app', 'enter') @('out', 'file') $null
+    $a = Parse-Args $argv @('shot', 'app', 'enter', 'hid') @('out', 'file', 'via') $null
     $text = ''
     if ($a.Opt.ContainsKey('file') -and $a.Pos.Count -eq 0) { $text = Read-Text $a.Opt['file'] }
     elseif ($a.Pos.Count -gt 0 -and -not $a.Opt.ContainsKey('file')) { $text = ($a.Pos -join ' ') }
     else { Fail 1 'type <text> [--enter], or type --file <text file>' }
+    if ($a.Opt.ContainsKey('hid')) {
+        # A keyboard types what its keys give: the characters of a US keyboard go, the rest stay behind
+        $lines = $text.Replace("`r`n", "`n").Replace("`r", "`n")
+        $b = New-Object System.Text.StringBuilder
+        foreach ($c in $lines.ToCharArray()) {
+            $n = [int]$c
+            if ($n -eq 10 -or $n -eq 9 -or ($n -ge 32 -and $n -le 126)) { [void]$b.Append($c) }
+        }
+        $typed = $b.ToString()
+        $target = Touch-Target $a.Opt
+        $steps = New-Steps
+        for ($i = 0; $i -lt $typed.Length; $i += 80) {
+            $o = New-Object System.Collections.Specialized.OrderedDictionary
+            $o['hid'] = 'keyboard'
+            $o['text'] = $typed.Substring($i, [Math]::Min(80, $typed.Length - $i))
+            $steps.Add((Hid-Step 'hid' $target $o))
+        }
+        $label = 'type ' + $typed.Length + ' characters'
+        if ($a.Opt.ContainsKey('enter')) {
+            $o = New-Object System.Collections.Specialized.OrderedDictionary
+            $o['hid'] = 'keyboard'
+            $o['usages'] = @(0x28)
+            $steps.Add((Hid-Step 'hid' $target $o))
+            $label += ' and enter'
+        }
+        if ($steps.Count -eq 0) {
+            Fail 1 'nothing to type: a virtual keyboard has the keys of a US keyboard only (Latin letters, digits, punctuation); for other text type without --hid, into a field of LiteBro'
+        }
+        $box = New-Box
+        Acted $a.Opt $steps ($label + ' by the keyboard') '' $box $true
+        if ($typed.Length -ne $lines.Length) { Note 'note: the characters that have no key on a US keyboard were left out.' }
+        Keyboard-Note $box
+        return
+    }
+    if ($a.Opt.ContainsKey('via')) { Fail 1 "--via goes with --hid: text without it is put into LiteBro's own field by the app" }
     $server = Need-Server 'files'
     $steps = New-Steps
     $steps.Add((Text-Step $server $text))
@@ -2046,9 +2372,34 @@ function Cmd-Type($argv) {
 }
 
 function Cmd-Key($argv) {
-    $a = Parse-Args $argv @('shot', 'app') @('count', 'out') $null
+    $a = Parse-Args $argv @('shot', 'app', 'hid', 'yes') @('count', 'out', 'ms', 'via') $null
     $keys = @{ backspace = [string][char]8; enter = "`n" }
-    if ($a.Pos.Count -ne 1 -or -not $keys.ContainsKey($a.Pos[0]) -or ($a.Pos[0] -cne 'backspace' -and $a.Pos[0] -cne 'enter')) { Fail 1 'key backspace|enter [--count N]' }
+    if ($a.Opt.ContainsKey('hid')) {
+        if ($a.Pos.Count -ne 1) { Fail 1 'key <chord> --hid [--count N]: cmd+h, cmd+space, enter, esc, tab, left, f5 ...' }
+        $chord = Chord-Of $a.Pos[0]
+        $leaves = ($chord.Modifiers -eq 8 -and $chord.Usage -eq 0x0B)
+        if ($leaves -and -not $a.Opt.ContainsKey('yes')) { Fail 1 ('cmd+h is the Home screen: it' + $LeavesWords) }
+        $count = [Math]::Min([Math]::Max(1, (Opt-Int $a.Opt 'count' 1)), 100)
+        $o = New-Object System.Collections.Specialized.OrderedDictionary
+        $o['hid'] = 'keyboard'
+        if ($chord.Usage -ne 0) { $o['usages'] = @($chord.Usage) } else { $o['usages'] = @() }
+        $o['modifiers'] = $chord.Modifiers
+        if ($a.Opt.ContainsKey('ms')) { $o['ms'] = Opt-Int $a.Opt 'ms' 60 }
+        $target = Touch-Target $a.Opt
+        $steps = New-Steps
+        for ($i = 0; $i -lt $count; $i++) {
+            if ($i -gt 0) { $steps.Add(@{ Kind = 'sleep'; Seconds = $PaceWait }) }
+            $steps.Add((Hid-Step 'hid' $target $o))
+        }
+        $box = New-Box
+        # (cmd+h leaves LiteBro: its own picture would show nothing of it)
+        Acted $a.Opt $steps ('key ' + $a.Pos[0].ToLowerInvariant() + ' x' + $count + ' by the keyboard') '' $box (-not $leaves)
+        Keyboard-Note $box
+        return
+    }
+    if ($a.Pos.Count -ne 1 -or -not $keys.ContainsKey($a.Pos[0]) -or ($a.Pos[0] -cne 'backspace' -and $a.Pos[0] -cne 'enter') -or $a.Opt.ContainsKey('ms') -or $a.Opt.ContainsKey('via') -or $a.Opt.ContainsKey('yes')) {
+        Fail 1 'key backspace|enter [--count N], or key <chord> --hid for the keys of a keyboard'
+    }
     $count = [Math]::Max(1, (Opt-Int $a.Opt 'count' 1))
     $server = Need-Server 'files'
     $steps = New-Steps
@@ -2060,17 +2411,97 @@ function Cmd-Key($argv) {
 }
 
 function Cmd-Button($argv) {
-    $a = Parse-Args $argv @('yes', 'shot') @('via', 'out') $null
-    if ($a.Pos.Count -ne 1 -or ($a.Pos[0] -cne 'home' -and $a.Pos[0] -cne 'side')) { Fail 1 'button home|side --yes' }
-    if (-not $a.Opt.ContainsKey('yes')) {
-        Fail 1 ('button ' + $a.Pos[0] + ' takes LiteBro off the screen: files, taps and text stop answering until the person opens LiteBro again, and nothing from the computer can bring it back. Add --yes to send it.')
+    $a = Parse-Args $argv @('yes', 'shot', 'hid') @('via', 'out') $null
+    if ($a.Opt.ContainsKey('hid')) {
+        # A system key of a virtual device: by name, or the number of any usage of the Consumer page
+        $named = ''
+        if ($a.Pos.Count -eq 1) { $named = $a.Pos[0].ToLowerInvariant() }
+        $usage = 0
+        if ($named -ceq 'home') { $usage = 0x40 } elseif ($named -ceq 'side') { $usage = 0x30 } elseif ($named -ceq 'volup') { $usage = 0xE9 }
+        elseif ($named -ceq 'voldown') { $usage = 0xEA } elseif ($named -ceq 'mute') { $usage = 0xE2 }
+        else {
+            $usage = Usage-Number $named
+            if ($usage -lt 1 -or $usage -gt 0x29C) { Fail 1 'button home|side|volup|voldown|mute --hid, or the number of a Consumer usage (1..668)' }
+        }
+        $quiet = ($usage -eq 0xE9 -or $usage -eq 0xEA -or $usage -eq 0xE2)
+        if (-not $quiet -and -not $a.Opt.ContainsKey('yes')) { Fail 1 ('button ' + $named + $LeavesWords) }
+        $target = Touch-Target $a.Opt
+        $o = New-Object System.Collections.Specialized.OrderedDictionary
+        $o['hid'] = 'consumer'
+        $o['usage'] = $usage
+        $steps = New-Steps
+        $steps.Add((Hid-Step 'hid' $target $o))
+        Acted $a.Opt $steps ('button ' + $named + ' by the keys') '' (New-Box) $false
+        return
     }
+    if ($a.Pos.Count -ne 1 -or ($a.Pos[0] -cne 'home' -and $a.Pos[0] -cne 'side')) { Fail 1 'button home|side --yes (with --hid also volup, voldown, mute)' }
+    if (-not $a.Opt.ContainsKey('yes')) { Fail 1 ('button ' + $a.Pos[0] + $LeavesWords) }
     $target = Touch-Target $a.Opt
     $o = New-Object System.Collections.Specialized.OrderedDictionary
     $o['button'] = $a.Pos[0]
     $steps = New-Steps
     $steps.Add(@{ Kind = 'touch'; Server = $target.Server; Name = $target.Name; Payload = $o })
     Acted $a.Opt $steps ('button ' + $a.Pos[0]) '' (New-Box) $false
+}
+
+function On-Off($v) {
+    if ($v -is [bool]) { if ($v) { return 'on' } else { return 'off' } }
+    return 'unknown'
+}
+
+function Cmd-Hid($argv) {
+    $a = Parse-Args $argv @('json') @('via') $null
+    $target = Touch-Target $a.Opt
+    $what = 'state'
+    if ($a.Pos.Count -gt 0) { $what = [string]$a.Pos[0] }
+    $o = New-Object System.Collections.Specialized.OrderedDictionary
+    if (($what -ceq 'state' -or $what -ceq 'services') -and $a.Pos.Count -le 1) {
+        $o['hid'] = $what
+        $r = Hid-Raw $target.Server $target.Name $o
+        if ($a.Opt.ContainsKey('json') -or $what -ceq 'services') { Say $r.Text; return }
+        if (-not (Field $r.Answer 'can')) { Say 'devices    this iOS has no way to make them'; return }
+        $made = Field $r.Answer 'devices'
+        $names = New-Object System.Collections.Generic.List[string]
+        foreach ($kind in $HidKinds) {
+            $d = Field $made $kind
+            if (Is-Object $d) {
+                $service = Field $d 'service'
+                if (-not $service) { $service = 'its service was not found' }
+                $names.Add($kind + ' (' + $service + ')')
+            }
+        }
+        if ($names.Count -gt 0) { Say ('devices    ' + ($names -join ', ')) } else { Say 'devices    none made yet' }
+        $isOn = Field $r.Answer 'assistiveTouch'
+        $more = ''
+        if (($isOn -is [bool]) -and -not $isOn) { $more = ': an iPhone has a pointer only with AssistiveTouch on (iphone hid assistive on)' }
+        Say ('assistive  ' + (On-Off $isOn) + $more)
+        return
+    }
+    if ($what -ceq 'off' -and $a.Pos.Count -le 2) {
+        $o['hid'] = 'off'
+        if ($a.Pos.Count -eq 2) { $o['device'] = [string]$a.Pos[1] }
+        $answer = Hid-Call $target.Server $target.Name $o
+        $names = New-Object System.Collections.Generic.List[string]
+        $gone = Field $answer 'removed'   # (into a variable first: the list comes out of Field as one thing)
+        foreach ($g in $gone) { $names.Add([string]$g) }
+        if ($names.Count -gt 0) { Say ('removed    ' + ($names -join ', ')) } else { Say 'removed    nothing' }
+        return
+    }
+    if ($what -ceq 'assistive' -and $a.Pos.Count -eq 2 -and ($a.Pos[1] -ceq 'on' -or $a.Pos[1] -ceq 'off')) {
+        $want = ($a.Pos[1] -ceq 'on')
+        $o['hid'] = 'assistive'
+        $o['on'] = $want
+        $answer = Hid-Call $target.Server $target.Name $o
+        $isOn = Field $answer 'assistiveTouch'
+        Say ('assistive  ' + (On-Off $isOn) + ' (was ' + (On-Off (Field $answer 'was')) + ')')
+        if (-not (($isOn -is [bool]) -and ($isOn -eq $want))) {
+            $more = ''
+            if ($a.Opt.ContainsKey('via') -and $a.Opt['via'] -ceq 'screen') { $more = ' (the screen broadcast cannot reach it: ask without --via screen)' }
+            Fail 1 ('the phone did not take the switch' + $more + ': the person switches it in Settings, Accessibility, Touch, AssistiveTouch')
+        }
+        return
+    }
+    Fail 1 'hid [state|services] [--json], hid off [device], hid assistive on|off (all with [--via app|screen])'
 }
 
 # A request given as JSON text or as key=value items, as an ordered dictionary
@@ -2097,6 +2528,15 @@ function Cmd-Touch($argv) {
         return
     }
     $payload = Request-Of $a.Pos ''
+    $named = Field $payload 'hid'
+    if ($named -is [System.Management.Automation.PSCustomObject]) { $named = Pair-Value ([string]$named.PSObject.Properties['__raw'].Value) }
+    if ($named -is [string]) {
+        # A request of a virtual device is answered with what was made and sent: shown as it came
+        $r = Hid-Raw $target.Server $target.Name $payload
+        Say $r.Text
+        if (Field $r.Answer 'error') { Fail 1 'the phone answered with an error' }
+        return
+    }
     [void](Post-Touch $target.Server $target.Name $payload)
     Say 'sent'
 }
@@ -2305,6 +2745,26 @@ function Probe-Files($server) {
     return @{ ok = $true; whole = $whole; writable = $writable; taps = $taps; hid = $hid }
 }
 
+# What "status" says of the virtual mouse and keyboard
+function Mouse-Line($server, [string]$touchReport) {
+    $got = From-Json $touchReport
+    $known = $got.Ok -and (Is-Object $got.Value) -and ((Field $got.Value 'hid') -is [bool]) -and (Field $got.Value 'hid')
+    if (-not $known) { return 'not in this build of LiteBro (the virtual mouse and keyboard came later: iphone install)' }
+    $o = New-Object System.Collections.Specialized.OrderedDictionary
+    $o['hid'] = 'state'
+    $r = $null
+    try {
+        $r = Hid-Raw $server '_touch' $o
+    } catch {
+        if (-not (FailCode $_)) { throw }
+        return 'no answer (' + (FailText $_) + ')'
+    }
+    if (-not (Field $r.Answer 'can')) { return 'this iOS has no way to make a virtual mouse' }
+    $isOn = Field $r.Answer 'assistiveTouch'
+    if (($isOn -is [bool]) -and -not $isOn) { return 'virtual mouse and keyboard, AssistiveTouch off (the mouse taps only with it on: iphone hid assistive on)' }
+    return 'virtual mouse and keyboard, AssistiveTouch ' + (On-Off $isOn)
+}
+
 function Probe-Screen($server) {
     $r = Send-Request $server 'GET' $server.Base $null $null 0 $null
     if ($r.Status -eq 404) { return @{ ok = $false; why = 'wrong address: the phone answers 404 (an old secret? the screen was allowed again)' } }
@@ -2367,6 +2827,10 @@ function Report($state, [bool]$asJson) {
             $taps = 'off (touch control is not switched on, or the screen permission ran out)'
             if ($p.taps) { $taps = 'allowed' }
             $lines.Add('taps    ' + $taps)
+            if ($p.taps) {
+                $info['mouse'] = Mouse-Line $server ([string]$p.hid)
+                $lines.Add('mouse   ' + $info['mouse'])
+            }
             $app = App-Line $server
             if ($app) {
                 $info['app'] = $app
@@ -2569,6 +3033,8 @@ function Main($argv) {
         'key' { Cmd-Key $rest }
         'button' { Cmd-Button $rest }
         'touch' { Cmd-Touch $rest }
+        'scroll' { Cmd-Scroll $rest }
+        'hid' { Cmd-Hid $rest }
         'log' { Cmd-Log $rest }
         'install' { Cmd-Install $rest }
         default {

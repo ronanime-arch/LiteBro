@@ -61,6 +61,19 @@ menu "...", "Access from PC" (files: port 8080 or 8082-8089, screen: port 8081).
     for tap, hold, swipe: --system sends a system-wide finger, --opt key=value passes an option of the
     touch request (recipe, masks, sender, ...), --of WxH says what the pixels are of
 
+  The virtual mouse and keyboard: devices the phone makes for itself and takes for real ones. The button of
+  a mouse is a tap where the pointer is, in any app; an iPhone has the pointer only with AssistiveTouch on.
+  tap, hold, swipe ... --mouse   the same gestures by the mouse (--opt device=touch: by a touch screen;
+                               --opt click=event|report|relative: what says the button)
+  scroll up|down|left|right [N] [--x X --y Y]      the wheel of the mouse, N notches (3), at a point
+  type <text> --hid            the text by the keys of a US keyboard, into whatever has the focus
+  key <chord> --hid [--count N]            cmd+h (Home, with --yes), cmd+space, enter, esc, tab, left, f5 ...
+  button home|side|volup|voldown|mute --hid        a system key (home and side with --yes)
+  hid [state|services]         what is made and whether AssistiveTouch is on (services: every input device)
+  hid off [device]             remove the devices (a keyboard hides the on-screen one while attached)
+  hid assistive on|off         the switch of AssistiveTouch
+    --via screen sends any of these through the screen broadcast, which answers in any app
+
   log [--tail 60] [--launch]   LiteBro's own log on the phone (--launch: the last launch, and the one before
                                it when that one did not finish)
   install                      TrollStore installs LiteBro's released build (the "ios" release): the whole-phone
@@ -1006,7 +1019,7 @@ def cmd_watch(argv):
 
 # --- taps and text ---
 
-TOUCH = ("system", "shot", "app")
+TOUCH = ("system", "shot", "app", "mouse")
 TOUCH_OPTIONS = ("ms", "out", "of", "via")
 
 
@@ -1153,12 +1166,206 @@ def acted(opt, action, label, more=None, own=True):
              + ("the screen as it is." if asked else "the one kept from before."))
 
 
+# --- the virtual mouse and keyboard (VirtualHID.swift): devices the phone's kernel makes, real ones to iOS ---
+
+NO_HID = ("this build of LiteBro has no virtual mouse and keyboard: update it on the phone (iphone install), "
+          "then open access again")
+ASSISTIVE_OFF = ("note: AssistiveTouch is off on the phone, and an iPhone has a pointer only with it: the mouse moved "
+                 "nothing. Switch it on: iphone hid assistive on (or Settings, Accessibility, Touch, AssistiveTouch).")
+KEYBOARD_STAYS = ("note: the virtual keyboard stays attached for %d s after its last key, and the on-screen keyboard "
+                  "is hidden meanwhile (iphone hid off removes it now).")
+# What opening the kernel's maker of devices said when no device was made
+OPEN_CODES = {"0xe00002c1": ": not privileged, the right is not in this build's signature",
+              "0xe00002e2": ": not permitted, the sandbox of this build does not let it",
+              "0x0": ": opening is allowed, so the kernel turned down the device itself"}
+SETTLE = 0.5      # s a device just made is given before it is used
+HID_KINDS = ("mouse", "relative", "touch", "keyboard", "consumer")
+
+
+def hid_raw(server, name, payload):
+    """One request of a virtual device. Returns the answer and its text as the phone sent it."""
+    status, _, data = server.request("POST", server.base + name, body=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+    if status == 403:
+        raise Fail(3, "the phone refused the touch (403): touch control is not switched on with the screen "
+                      "permission, or the permission ran out")
+    if status == 204:
+        raise Fail(1, NO_HID)  # a build that does not know the request does nothing and says so
+    check(status, "hid", ok=(200,))
+    text = data.decode("utf-8", "replace")
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict) or "available" in answer:
+        raise Fail(1, "the phone did not understand the request and did nothing")
+    return answer, text
+
+
+def hid(server, name, payload):
+    answer, _ = hid_raw(server, name, payload)
+    if answer.get("error"):
+        why = str(answer["error"])
+        if answer.get("open"):
+            why += " (opening the kernel's maker of devices gave %s%s)" % (answer["open"], OPEN_CODES.get(answer["open"], ""))
+        raise Fail(1, "the phone could not do it: " + why)
+    return answer
+
+
+def hid_steps(server, name, steps):
+    """Runs requests of virtual devices with the waits between them. A step that only brings a device to its
+    place ("arrive") is sent again when the device turns out to be made by it: the first report of a new
+    device can come before the system listens. Returns what the answers told, the last word of each."""
+    told = {}
+    for step in steps:
+        if step[0] == "sleep":
+            time.sleep(step[1])
+            continue
+        answer = hid(server, name, step[1])
+        if step[0] == "arrive" and answer.get("made"):
+            time.sleep(SETTLE)
+            answer = hid(server, name, step[1])
+        for key in ("assistiveTouch", "keptFor"):
+            if key in answer:
+                told[key] = answer[key]
+    return told
+
+
+def mouse_plan(opt):
+    """How the virtual mouse is driven: the device that points, what says its button, and the options that
+    go along in every request."""
+    extra = pairs(opt.get("opt", []))
+    device, click = extra.pop("device", "mouse"), extra.pop("click", None)
+    if device not in ("mouse", "touch"):
+        raise Fail(1, "--opt device=mouse (a mouse that names its place) or device=touch (a touch screen)")
+    if click is None:
+        # An event of the device is the way icli found to work; the broadcast extension cannot send events,
+        # so there an ordinary mouse beside the first one holds the button
+        click = "event" if opt.get("via", "app") == "app" else "relative"
+    if click not in ("event", "report", "relative"):
+        raise Fail(1, "--opt click=event, click=report or click=relative")
+    return device, click, extra
+
+
+def pointer_steps(plan, points, hold, pace):
+    """A press at the first point, the way through the rest, a release at the last."""
+    device, click, extra = plan
+
+    def at(p, held):
+        if device == "touch":
+            return dict(extra, hid="touch", x=p[0], y=p[1], down=held)
+        return dict(extra, hid="mouse", x=p[0], y=p[1], buttons=1 if held and click == "report" else 0)
+
+    def button(held, p):
+        if device == "touch" or click == "report":
+            return at(p, held)
+        return dict(extra, hid=click, buttons=1 if held else 0)
+
+    steps = [("arrive", at(points[0], False))]
+    if device == "mouse" and click == "relative":
+        steps.append(("arrive", dict(extra, hid="relative")))
+    steps += [("sleep", 0.08), ("hid", button(True, points[0]))]
+    for p in points[1:]:
+        steps += [("sleep", pace), ("hid", at(p, True))]
+    steps += [("sleep", hold), ("hid", button(False, points[-1]))]
+    return steps
+
+
+def mouse_gesture(opt, points, hold, pace, label):
+    server, name = target(opt)
+    steps = pointer_steps(mouse_plan(opt), points, hold, pace)
+    told = {}
+    acted(opt, lambda: told.update(hid_steps(server, name, steps)), label + " mouse")
+    if told.get("assistiveTouch") is False:
+        note(ASSISTIVE_OFF)
+
+
+def cmd_scroll(argv):
+    pos, opt = parse(argv, flags=("shot", "app"), options=("out", "of", "via", "x", "y"))
+    ways = {"up": (1, 0), "down": (-1, 0), "left": (0, -1), "right": (0, 1)}
+    if not 1 <= len(pos) <= 2 or pos[0] not in ways or ("x" in opt) != ("y" in opt):
+        raise Fail(1, "scroll up|down|left|right [notches] [--x X --y Y]")
+    count = 3
+    if len(pos) == 2:
+        if not (pos[1].isascii() and pos[1].isdigit()):
+            raise Fail(1, "not a number of notches: " + pos[1])
+        count = min(max(int(pos[1]), 1), 100)
+    wheel, pan = ways[pos[0]]
+    place = {"hid": "mouse"}
+    if "x" in opt:
+        place.update(x=coordinate(opt["x"], "w", opt), y=coordinate(opt["y"], "h", opt))
+    server, name = target(opt)
+    steps = [("arrive", place)]
+    for _ in range(count):
+        steps += [("sleep", 0.03), ("hid", {"hid": "mouse", "wheel": wheel, "pan": pan})]
+    told = {}
+    acted(opt, lambda: told.update(hid_steps(server, name, steps)), "scroll %s x%d" % (pos[0], count))
+    if told.get("assistiveTouch") is False:
+        note(ASSISTIVE_OFF)
+
+
+# The keys of a US keyboard by name: usages of the Keyboard page
+KEYS = {"enter": 0x28, "return": 0x28, "esc": 0x29, "escape": 0x29, "backspace": 0x2A, "tab": 0x2B, "space": 0x2C,
+        "delete": 0x4C, "right": 0x4F, "left": 0x50, "down": 0x51, "up": 0x52,
+        "home": 0x4A, "end": 0x4D, "pageup": 0x4B, "pagedown": 0x4E,
+        "-": 0x2D, "=": 0x2E, "[": 0x2F, "]": 0x30, "\\": 0x31, ";": 0x33, "'": 0x34, "`": 0x35, ",": 0x36, ".": 0x37, "/": 0x38}
+FUNCTION_KEYS = ["f%d" % n for n in range(1, 13)]
+MODIFIERS = {"ctrl": 0x01, "control": 0x01, "shift": 0x02, "alt": 0x04, "option": 0x04, "cmd": 0x08, "command": 0x08}
+# System keys: usages of the Consumer page (Menu is the Home button, Power the side one)
+SYSTEM_KEYS = {"home": 0x40, "side": 0x30, "volup": 0xE9, "voldown": 0xEA, "mute": 0xE2}
+LEAVES = ("%s takes LiteBro off the screen: files, taps and text stop answering until the person opens LiteBro "
+          "again, and nothing from the computer can bring it back. Add --yes to send it.")
+
+
+def usage_number(text):
+    """A whole number written in tens or as 0x..; 0 when it is neither."""
+    if text.startswith("0x") and 3 <= len(text) <= 10 and all(c in "0123456789abcdef" for c in text[2:]):
+        return int(text[2:], 16)
+    if 1 <= len(text) <= 9 and all(c in "0123456789" for c in text):
+        return int(text)
+    return 0
+
+
+def chord_of(text):
+    """`cmd+shift+h` as the bits of the modifiers and the usage of the key (0: the modifiers alone)."""
+    modifiers, usage = 0, 0
+    for part in text.lower().split("+"):
+        if part in MODIFIERS:
+            modifiers |= MODIFIERS[part]
+            continue
+        if usage:
+            raise Fail(1, "one key in a chord, the rest are cmd, ctrl, alt, shift: " + text)
+        if part in KEYS:
+            usage = KEYS[part]
+        elif len(part) == 1 and "a" <= part <= "z":
+            usage = ord(part) - ord("a") + 0x04
+        elif len(part) == 1 and "1" <= part <= "9":
+            usage = ord(part) - ord("1") + 0x1E
+        elif part == "0":
+            usage = 0x27
+        elif part in FUNCTION_KEYS:
+            usage = 0x3A + FUNCTION_KEYS.index(part)
+        else:
+            raise Fail(1, "no such key: %s (a letter, a digit, enter esc backspace tab space delete left right up down "
+                          "home end pageup pagedown f1..f12, with cmd ctrl alt shift before it: cmd+h)" % (part or "+"))
+    if not usage and not modifiers:
+        raise Fail(1, "no key in: " + text)
+    return modifiers, usage
+
+
+def keyboard_note(told):
+    if "keptFor" in told:
+        note(KEYBOARD_STAYS % told["keptFor"])
+
+
 def cmd_tap(argv, hold=False):
     pos, opt = parse(argv, flags=TOUCH, options=TOUCH_OPTIONS, many=("opt",))
     if len(pos) != 2:
         raise Fail(1, "%s <x> <y>" % ("hold" if hold else "tap"))
     x, y = coordinate(pos[0], "w", opt), coordinate(pos[1], "h", opt)
     ms = number(opt, "ms", 800 if hold else 70)
+    if "mouse" in opt:
+        return mouse_gesture(opt, [(x, y)], ms / 1000.0, 0.0, "%s %.4f %.4f" % ("hold" if hold else "tap", x, y))
     server, name = target(opt)
     extra = finger_options(opt)
 
@@ -1188,6 +1395,12 @@ def cmd_swipe(argv):
     x1, y1 = coordinate(pos[0], "w", opt), coordinate(pos[1], "h", opt)
     x2, y2 = coordinate(pos[2], "w", opt), coordinate(pos[3], "h", opt)
     ms, steps = number(opt, "ms", 300), max(1, number(opt, "steps", 12, int))
+    if "mouse" in opt:
+        points = [(x1, y1)]
+        for i in range(1, steps + 1):
+            k = i / float(steps)
+            points.append((x2, y2) if i == steps else (x1 + (x2 - x1) * k, y1 + (y2 - y1) * k))
+        return mouse_gesture(opt, points, 0.05, ms / 1000.0 / steps, "swipe %.4f %.4f %.4f %.4f" % (x1, y1, x2, y2))
     server, name = target(opt)
     extra = finger_options(opt)
 
@@ -1205,7 +1418,7 @@ def cmd_swipe(argv):
 
 
 def cmd_type(argv):
-    pos, opt = parse(argv, flags=("shot", "app", "enter"), options=("out", "file"))
+    pos, opt = parse(argv, flags=("shot", "app", "enter", "hid"), options=("out", "file", "via"))
     if "file" in opt and not pos:
         try:
             with open(opt["file"], "r", encoding="utf-8-sig", newline="") as f:
@@ -1216,6 +1429,25 @@ def cmd_type(argv):
         text = " ".join(pos)
     else:
         raise Fail(1, "type <text> [--enter], or type --file <text file>")
+    if "hid" in opt:
+        # A keyboard types what its keys give: the characters of a US keyboard go, the rest stay behind
+        lines = text.replace("\r\n", "\n").replace("\r", "\n")
+        keys = "".join(c for c in lines if c in "\n\t" or " " <= c <= "~")
+        server, name = target(opt)
+        steps = [("hid", {"hid": "keyboard", "text": keys[i:i + 80]}) for i in range(0, len(keys), 80)]
+        if "enter" in opt:
+            steps.append(("hid", {"hid": "keyboard", "usages": [KEYS["enter"]]}))
+        if not steps:
+            raise Fail(1, "nothing to type: a virtual keyboard has the keys of a US keyboard only (Latin letters, "
+                          "digits, punctuation); for other text type without --hid, into a field of LiteBro")
+        told = {}
+        acted(opt, lambda: told.update(hid_steps(server, name, steps)),
+              "type %d characters%s by the keyboard" % (len(keys), " and enter" if "enter" in opt else ""))
+        if len(keys) != len(lines):
+            note("note: the characters that have no key on a US keyboard were left out.")
+        return keyboard_note(told)
+    if "via" in opt:
+        raise Fail(1, "--via goes with --hid: text without it is put into LiteBro's own field by the app")
     server = need("files")
 
     def action():
@@ -1229,10 +1461,29 @@ def cmd_type(argv):
 
 
 def cmd_key(argv):
-    pos, opt = parse(argv, flags=("shot", "app"), options=("count", "out"))
+    pos, opt = parse(argv, flags=("shot", "app", "hid", "yes"), options=("count", "out", "ms", "via"))
     keys = {"backspace": "\b", "enter": "\n"}
-    if len(pos) != 1 or pos[0] not in keys:
-        raise Fail(1, "key backspace|enter [--count N]")
+    if "hid" in opt:
+        if len(pos) != 1:
+            raise Fail(1, "key <chord> --hid [--count N]: cmd+h, cmd+space, enter, esc, tab, left, f5 ...")
+        modifiers, usage = chord_of(pos[0])
+        if (modifiers, usage) == (MODIFIERS["cmd"], 0x0B) and "yes" not in opt:
+            raise Fail(1, LEAVES % "cmd+h is the Home screen: it")
+        count = min(max(1, number(opt, "count", 1, int)), 100)
+        payload = {"hid": "keyboard", "usages": [usage] if usage else [], "modifiers": modifiers}
+        if "ms" in opt:
+            payload["ms"] = number(opt, "ms", 60, int)
+        server, name = target(opt)
+        steps = []
+        for i in range(count):
+            steps += ([("sleep", PACE)] if i else []) + [("hid", payload)]
+        told = {}
+        # (cmd+h leaves LiteBro: its own picture would show nothing of it)
+        acted(opt, lambda: told.update(hid_steps(server, name, steps)), "key %s x%d by the keyboard" % (pos[0].lower(), count),
+              own=(modifiers, usage) != (MODIFIERS["cmd"], 0x0B))
+        return keyboard_note(told)
+    if len(pos) != 1 or pos[0] not in keys or "ms" in opt or "via" in opt or "yes" in opt:
+        raise Fail(1, "key backspace|enter [--count N], or key <chord> --hid for the keys of a keyboard")
     count = max(1, number(opt, "count", 1, int))
     server = need("files")
 
@@ -1246,14 +1497,68 @@ def cmd_key(argv):
 
 
 def cmd_button(argv):
-    pos, opt = parse(argv, flags=("yes", "shot"), options=("via", "out"))
+    pos, opt = parse(argv, flags=("yes", "shot", "hid"), options=("via", "out"))
+    if "hid" in opt:
+        # A system key of a virtual device: by name, or the number of any usage of the Consumer page
+        name_of = pos[0].lower() if len(pos) == 1 else ""
+        usage = SYSTEM_KEYS.get(name_of)
+        if usage is None:
+            usage = usage_number(name_of)
+            if not 1 <= usage <= 0x29C:
+                raise Fail(1, "button home|side|volup|voldown|mute --hid, or the number of a Consumer usage (1..668)")
+        if usage not in (SYSTEM_KEYS["volup"], SYSTEM_KEYS["voldown"], SYSTEM_KEYS["mute"]) and "yes" not in opt:
+            raise Fail(1, LEAVES % ("button %s" % name_of))
+        server, name = target(opt)
+        told = {}
+        acted(opt, lambda: told.update(hid_steps(server, name, [("hid", {"hid": "consumer", "usage": usage})])),
+              "button %s by the keys" % name_of, own=False)
+        return
     if len(pos) != 1 or pos[0] not in ("home", "side"):
-        raise Fail(1, "button home|side --yes")
+        raise Fail(1, "button home|side --yes (with --hid also volup, voldown, mute)")
     if "yes" not in opt:
-        raise Fail(1, "button %s takes LiteBro off the screen: files, taps and text stop answering until the person "
-                      "opens LiteBro again, and nothing from the computer can bring it back. Add --yes to send it." % pos[0])
+        raise Fail(1, LEAVES % ("button %s" % pos[0]))
     server, name = target(opt)
     acted(opt, lambda: post_touch(server, name, {"button": pos[0]}), "button %s" % pos[0], own=False)
+
+
+def on_off(v):
+    return "on" if v is True else "off" if v is False else "unknown"
+
+
+def cmd_hid(argv):
+    pos, opt = parse(argv, flags=("json",), options=("via",))
+    server, name = target(opt)
+    what = pos[0] if pos else "state"
+    if what in ("state", "services") and len(pos) <= 1:
+        answer, text = hid_raw(server, name, {"hid": what})
+        if "json" in opt or what == "services":
+            return out(text)
+        if not answer.get("can"):
+            return out("devices    this iOS has no way to make them")
+        made = answer.get("devices") if isinstance(answer.get("devices"), dict) else {}
+        names = []
+        for kind in HID_KINDS:
+            d = made.get(kind)
+            if isinstance(d, dict):
+                names.append("%s (%s)" % (kind, d.get("service") or "its service was not found"))
+        out("devices    " + (", ".join(names) if names else "none made yet"))
+        a = answer.get("assistiveTouch")
+        return out("assistive  " + on_off(a) + (": an iPhone has a pointer only with AssistiveTouch on (iphone hid assistive on)"
+                                                if a is False else ""))
+    if what == "off" and len(pos) <= 2:
+        answer = hid(server, name, {"hid": "off", "device": pos[1]} if len(pos) == 2 else {"hid": "off"})
+        gone = answer.get("removed") or []
+        return out("removed    " + (", ".join(str(g) for g in gone) if gone else "nothing"))
+    if what == "assistive" and len(pos) == 2 and pos[1] in ("on", "off"):
+        answer = hid(server, name, {"hid": "assistive", "on": pos[1] == "on"})
+        now = answer.get("assistiveTouch")
+        out("assistive  %s (was %s)" % (on_off(now), on_off(answer.get("was"))))
+        if now is not (pos[1] == "on"):
+            raise Fail(1, "the phone did not take the switch%s: the person switches it in Settings, Accessibility, "
+                          "Touch, AssistiveTouch" % (" (the screen broadcast cannot reach it: ask without --via screen)"
+                                                    if opt.get("via") == "screen" else ""))
+        return
+    raise Fail(1, "hid [state|services] [--json], hid off [device], hid assistive on|off (all with [--via app|screen])")
 
 
 def cmd_touch(argv):
@@ -1270,6 +1575,13 @@ def cmd_touch(argv):
             raise Fail(1, "not JSON: " + " ".join(pos))
     else:
         payload = pairs(pos)
+    if isinstance(payload, dict) and isinstance(payload.get("hid"), str):
+        # A request of a virtual device is answered with what was made and sent: shown as it came
+        answer, text = hid_raw(server, name, payload)
+        out(text)
+        if answer.get("error"):
+            raise Fail(1, "the phone answered with an error")
+        return
     post_touch(server, name, payload)
     out("sent")
 
@@ -1459,6 +1771,25 @@ def probe_files(server):
             "hid": data.decode("utf-8", "replace") if taps else ""}
 
 
+def mouse_line(server, touch_report):
+    """What `status` says of the virtual mouse and keyboard."""
+    try:
+        known = json.loads(touch_report).get("hid") is True
+    except (ValueError, AttributeError):
+        known = False
+    if not known:
+        return "not in this build of LiteBro (the virtual mouse and keyboard came later: iphone install)"
+    try:
+        answer, _ = hid_raw(server, "_touch", {"hid": "state"})
+    except Fail as e:
+        return "no answer (%s)" % e
+    if not answer.get("can"):
+        return "this iOS has no way to make a virtual mouse"
+    a = answer.get("assistiveTouch")
+    return "virtual mouse and keyboard, AssistiveTouch " + (
+        "off (the mouse taps only with it on: iphone hid assistive on)" if a is False else on_off(a))
+
+
 def probe_screen(server):
     status, _, data = server.request("GET", server.base)
     if status == 404:
@@ -1504,6 +1835,9 @@ def report(state, as_json=False):
             lines.append("files   ok, %s, %s" % ("whole phone (/var/mobile)" if p["whole"] else "LiteBro folder only",
                                                  "writable" if p["writable"] else "read-only"))
             lines.append("taps    " + ("allowed" if p["taps"] else "off (touch control is not switched on, or the screen permission ran out)"))
+            if p["taps"]:
+                info["mouse"] = mouse_line(server, p["hid"])
+                lines.append("mouse   " + info["mouse"])
             app = app_line(server)
             if app:
                 info["app"] = app
@@ -1675,7 +2009,7 @@ COMMANDS = {
     "shot": cmd_shot, "watch": cmd_watch,
     "page": cmd_page, "open": cmd_open, "js": cmd_js, "click": cmd_click, "remote": cmd_remote,
     "tap": cmd_tap, "hold": lambda a: cmd_tap(a, hold=True), "swipe": cmd_swipe, "type": cmd_type, "key": cmd_key,
-    "button": cmd_button, "touch": cmd_touch,
+    "button": cmd_button, "touch": cmd_touch, "scroll": cmd_scroll, "hid": cmd_hid,
     "log": cmd_log, "install": cmd_install,
 }
 

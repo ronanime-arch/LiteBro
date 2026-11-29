@@ -1038,9 +1038,14 @@ def test_mouse(t):
         t.eq(asked(ph), [("mouse", 0), ("relative", None), ("relative", None), ("relative", 1), ("relative", 0)],
              "the button of the second mouse, made before it is pressed")
         # A touch screen instead of a mouse: the finger says it all
-        t.run("tap", "0.25", "0.75", "--mouse", "--opt", "device=touch", "--opt", "builtIn=true", "--opt", "note= 1", "--opt", "big=Infinity")
-        t.eq([(e["m"].get("note"), e["m"].get("big")) for e in ph.events if e["kind"] == "hid"][0], (" 1", "Infinity"),
+        t.run("tap", "0.25", "0.75", "--mouse", "--opt", "device=touch", "--opt", "builtIn=true", "--opt", "note= 1", "--opt", "big=Infinity",
+              "--opt", "after=1 ", "--opt", "far=[1e400]", "--opt", "none=[NaN]", "--opt", "old=[01]", "--opt", "loose={a:1}",
+              "--opt", "long=1" + "0" * 400, "--opt", "fine=[1, 2.5, -3e2]", "--opt", 'word="x"')
+        first = [e["m"] for e in ph.events if e["kind"] == "hid"][0]
+        t.eq([first.get(k) for k in ("note", "big", "after", "far", "none", "old", "loose", "long")],
+             [" 1", "Infinity", "1 ", "[1e400]", "[NaN]", "[01]", "{a:1}", "1" + "0" * 400],
              "a value that is not exactly JSON goes as the text it is")
+        t.eq((first.get("fine"), first.get("word")), ([1, 2.5, -300.0], "x"), "and one that is JSON goes as JSON")
         events = ph.take_events()
         t.eq([(e["name"], e["m"].get("down"), e["m"].get("builtIn")) for e in events if e["kind"] == "hid"],
              [("touch", False, True), ("touch", False, True), ("touch", True, True), ("touch", False, True)])
@@ -1074,6 +1079,10 @@ def test_mouse(t):
         t.eq([(e["wheel"], e["pan"]) for e in ph.take_events() if e["kind"] == "wheel"], [(0, 1)] * 3)
         out, _ = t.run("scroll", "up", "0000000002")  # the number counts, not how long it is written
         t.has(out, "scroll up x2 sent")
+        out, _ = t.run("scroll", "up", "0" * 5000 + "3")
+        t.has(out, "scroll up x3 sent")
+        out, _ = t.run("scroll", "down", "000")
+        t.has(out, "scroll down x1 sent")
         out, _ = t.run("scroll", "left", "12345678901")
         t.has(out, "scroll left x100 sent")
         ph.take_events()
@@ -1161,7 +1170,7 @@ def test_mouse(t):
         events = ph.take_events()
         t.eq([(e["name"], e["via"]) for e in events if e["kind"] == "hid"],
              [("mouse", "screen"), ("mouse", "screen"), ("relative", "screen"), ("relative", "screen"), ("relative", "screen"), ("relative", "screen")])
-        t.eq(app.screen, "start", "the click on LiteBro's icon opened it again")
+        t.eq(app.screen, "start", "the click on LiteBro's icon opened it again, as it was left")
         out, _ = t.run("status")
         t.has(out, "files   ok")
         out, _ = t.run("hid", "--via", "screen")
@@ -1237,6 +1246,12 @@ def test_keys(t):
         t.has(err, "--count takes a number")
         _, err = t.run("key", "enter", "--hid", "--count", "1_0", code=1)
         t.has(err, "--count takes a number")
+        _, err = t.run("key", "enter", "--hid", "--count", "+", code=1)
+        out, _ = t.run("key", "enter", "--hid", "--count", "0" * 30 + "2")  # zeros in front do not make it a longer number
+        t.has(out, "key enter x2 by the keyboard sent")
+        out, _ = t.run("key", "enter", "--hid", "--count", " +2 ")
+        t.has(out, "key enter x2 by the keyboard sent")
+        ph.take_events()
         _, err = t.run("key", "f13", "--hid", code=1)
         t.has(err, "no such key: f13")
         _, err = t.run("key", "escape", code=1)
@@ -1310,6 +1325,11 @@ def test_keys(t):
         t.has(out, "button home by the keys sent")
         t.eq(app.screen, "springboard", "the Home key of the extension's own device")
         t.eq([(e["usage"], e["via"]) for e in ph.take_events() if e["kind"] == "consumer"], [(0x40, "screen")])
+        # The extension holds its own keyboard: the note names the side that removes it
+        _, err = t.run("key", "esc", "--hid", "--via", "screen")
+        t.has(err, "(iphone hid off --via screen removes it now).")
+        out, _ = t.run("hid", "off", "--via", "screen")
+        t.eq(out, "removed    keyboard, consumer\n")
         app.screen = "start"
         out, _ = t.run("button", "0x223", "--hid", "--yes")
         t.eq(app.screen, "springboard", "AC Home by its number")

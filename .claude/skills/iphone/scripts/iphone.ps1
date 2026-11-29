@@ -113,7 +113,10 @@ $NoOwn = 'this build of LiteBro cannot picture its own screen: update it on the 
 # The virtual mouse and keyboard (VirtualHID.swift)
 $NoHidWords = 'this build of LiteBro has no virtual mouse and keyboard: update it on the phone (iphone install), then open access again'
 $AssistiveOffWords = 'note: AssistiveTouch is off on the phone, and an iPhone has a pointer only with it: the mouse moved nothing. Switch it on: iphone hid assistive on (or Settings, Accessibility, Touch, AssistiveTouch).'
-$LeavesWords = ' takes LiteBro off the screen: files, taps and text stop answering until the person opens LiteBro again, and nothing from the computer can bring it back. Add --yes to send it.'
+$LeavesWords = ' takes LiteBro off the screen: files, taps and text stop answering until the person opens LiteBro again (from the computer only a click of the virtual mouse on its icon through the screen broadcast might bring it back, and that is untested). Add --yes to send it.'
+# A text every piece of which is JSON as it is written down (what it means, a reader of JSON checks): the reader
+# of Windows PowerShell 5.1 also takes 'x', {a:1}, [01] and [NaN]
+$StrictJson = '\A(?>[ \t\n\r]|[{}\[\],:]|(?:true|false|null)(?![0-9A-Za-z_])|"(?:[^"\\\x00-\x1F]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?![0-9A-Za-z_.+-]))*\z'
 $DeviceSettle = 0.5  # s a device just made is given before it is used
 $HidKinds = @('mouse', 'relative', 'touch', 'keyboard', 'consumer')
 # The keys of a US keyboard by name: usages of the Keyboard page (names are told apart letter by letter)
@@ -449,8 +452,24 @@ function Has-Field($obj, [string]$name) {
     return (($obj -is [System.Collections.IDictionary]) -and $obj.Contains($name))
 }
 
-# The value of key=value as JSON text: true, false, null and numbers as such, quoted JSON as it is, the rest as text
+# Whether every number in what a reader of JSON gave is one a request can carry
+function All-Finite($v) {
+    if ($v -is [double] -or $v -is [single]) { return -not ([double]::IsInfinity([double]$v) -or [double]::IsNaN([double]$v)) }
+    if ($v -is [string]) { return $true }
+    if ($v -is [System.Collections.IDictionary]) {
+        foreach ($k in @($v.get_Keys())) { if (-not (All-Finite $v[[string]$k])) { return $false } }
+        return $true
+    }
+    if ($v -is [System.Collections.IEnumerable]) {
+        foreach ($x in $v) { if (-not (All-Finite $x)) { return $false } }
+    }
+    return $true
+}
+
+# The value of key=value as JSON text: true, false, null and numbers as such, quoted JSON as it is, the rest as text.
+# JSON only when it is exactly JSON: no space around it, no number too big to be one (as iphone.py reads it).
 function Json-Literal([string]$value) {
+    if ($value -cne $value.Trim()) { return Json-String $value }
     if ($value -cmatch '^(true|false|null)$') { return $value }
     if ($value -cmatch '^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$') {
         # (a number too big to be one goes as the text it is, as iphone.py sends it)
@@ -458,9 +477,9 @@ function Json-Literal([string]$value) {
         if ([double]::TryParse($value, [System.Globalization.NumberStyles]::Float, $Inv, [ref]$n) -and -not [double]::IsInfinity($n)) { return $value }
         return Json-String $value
     }
-    if ($value.Length -gt 0 -and '"{['.IndexOf($value[0]) -ge 0) {
+    if ($value.Length -gt 0 -and '"{['.IndexOf($value[0]) -ge 0 -and $value -cmatch $StrictJson) {
         $got = From-Json $value
-        if ($got.Ok) { return $value }
+        if ($got.Ok -and (All-Finite $got.Value)) { return $value }
     }
     return Json-String $value
 }
@@ -2161,9 +2180,12 @@ function Assistive-Note($box) {
     if ($box.Told.ContainsKey('assistiveTouch') -and ($box.Told['assistiveTouch'] -is [bool]) -and -not $box.Told['assistiveTouch']) { Note $AssistiveOffWords }
 }
 
-function Keyboard-Note($box) {
+function Keyboard-Note($box, $opt) {
     if ($box.Told.ContainsKey('keptFor')) {
-        Note ('note: the virtual keyboard stays attached for ' + $box.Told['keptFor'] + ' s after its last key, and the on-screen keyboard is hidden meanwhile (iphone hid off removes it now).')
+        # (the app and the broadcast extension each hold their own devices)
+        $side = ''
+        if ($opt.ContainsKey('via') -and $opt['via'] -ceq 'screen') { $side = ' --via screen' }
+        Note ('note: the virtual keyboard stays attached for ' + $box.Told['keptFor'] + ' s after its last key, and the on-screen keyboard is hidden meanwhile (iphone hid off' + $side + ' removes it now).')
     }
 }
 
@@ -2360,7 +2382,7 @@ function Cmd-Type($argv) {
         $box = New-Box
         Acted $a.Opt $steps ($label + ' by the keyboard') '' $box $true
         if ($typed.Length -ne $lines.Length) { Note 'note: the characters that have no key on a US keyboard were left out.' }
-        Keyboard-Note $box
+        Keyboard-Note $box $a.Opt
         return
     }
     if ($a.Opt.ContainsKey('via')) { Fail 1 "--via goes with --hid: text without it is put into LiteBro's own field by the app" }
@@ -2401,7 +2423,7 @@ function Cmd-Key($argv) {
         $box = New-Box
         # (cmd+h leaves LiteBro: its own picture would show nothing of it)
         Acted $a.Opt $steps ('key ' + $a.Pos[0].ToLowerInvariant() + ' x' + $count + ' by the keyboard') '' $box (-not $leaves)
-        Keyboard-Note $box
+        Keyboard-Note $box $a.Opt
         return
     }
     if ($a.Pos.Count -ne 1 -or -not $keys.ContainsKey($a.Pos[0]) -or ($a.Pos[0] -cne 'backspace' -and $a.Pos[0] -cne 'enter') -or $a.Opt.ContainsKey('ms') -or $a.Opt.ContainsKey('via') -or $a.Opt.ContainsKey('yes')) {

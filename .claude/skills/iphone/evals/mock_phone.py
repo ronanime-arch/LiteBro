@@ -1349,6 +1349,7 @@ class FakeApp:
         self.url = ""
         self.field = ""             # the address field
         self.focus = False          # the address field has the keyboard
+        self.left = "start"         # what LiteBro showed when it left the screen
         self.down = None
         self.animate = animate
         self.run = 0
@@ -1487,6 +1488,7 @@ class FakeApp:
             if e["kind"] == "button":
                 if (e["via"] == "app" or e.get("real")) and self.screen != "springboard":
                     if e["button"] == "home":
+                        self.left = self.screen
                         self.screen, self.focus = "springboard", False
                         self.changed()
                 return
@@ -1505,7 +1507,7 @@ class FakeApp:
                 if self.screen != "springboard":
                     return self.tap(x, y)
                 if self.inside(self.ICON, x, y):
-                    self.screen = "start"  # LiteBro comes back to the screen and answers again
+                    self.screen = self.left  # LiteBro comes back to the screen as it left it, and answers again
                     self.phone.resume()
                     self.changed()
                 return

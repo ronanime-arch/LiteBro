@@ -293,9 +293,12 @@ enum VirtualHID {
     /// event with the buttons held and, inside it, an event for every button that changed. Nil: the device's
     /// service is not known, or this iOS has no functions for the event.
     private static func say(_ d: Device, buttons: UInt32) -> Bool? {
+        guard let sender = d.service, let pointerEvent, let buttonEvent, let setInteger, let append else { return nil }
+        // (icli's finding: a button change right after a report is lost)
+        let since = DispatchTime.now().uptimeNanoseconds &- d.last
+        if since < 20_000_000 { usleep(UInt32((20_000_000 - since) / 1000)) }
         let now = mach_absolute_time()
-        guard let sender = d.service, let pointerEvent, let buttonEvent, let setInteger, let append,
-              let event = pointerEvent(kCFAllocatorDefault, now, 0, 0, 0, 0, 0, 0) else { return nil }
+        guard let event = pointerEvent(kCFAllocatorDefault, now, 0, 0, 0, 0, 0, 0) else { return nil }
         setInteger(event, fieldPointerButtons, Int(buttons))
         for n in 0..<3 where (buttons ^ d.buttons) & (UInt32(1) << UInt32(n)) != 0 {
             guard let one = buttonEvent(kCFAllocatorDefault, now, 0, 0, 0, 0, 0, 0) else { continue }
@@ -527,9 +530,6 @@ enum VirtualHID {
                 info["error"] = "the device's event service was not found, and an event needs it as its sender"
                 return info
             }
-            // (icli's finding: a button change right after a report is lost)
-            let since = DispatchTime.now().uptimeNanoseconds &- d.last
-            if since < 20_000_000 { usleep(UInt32((20_000_000 - since) / 1000)) }
             var sent: Bool?
             if name == "scroll" {
                 if let event = scrollEvent?(kCFAllocatorDefault, mach_absolute_time(), double(m, "dx"), double(m, "dy"), 0, 0) {

@@ -146,10 +146,15 @@ def number(opt, name, default, kind=float):
         if kind is int:
             # A whole number as both helpers read it: a sign and the digits 0-9, within 32 bits
             text = opt[name].strip(" \t\n\r\x0b\x0c")
-            digits = text[1:] if text[:1] in ("+", "-") else text
-            if not (digits.isascii() and digits.isdigit()) or not -2 ** 31 <= int(text) < 2 ** 31:
+            sign = text[:1] if text[:1] in ("+", "-") else ""
+            digits = text[len(sign):]
+            if not (digits.isascii() and digits.isdigit()):
                 raise ValueError(text)
-            return int(text)
+            digits = digits.lstrip("0") or "0"  # (zeros in front do not make it a longer number)
+            value = int(sign + digits) if len(digits) <= 10 else 2 ** 31
+            if not -2 ** 31 <= value < 2 ** 31:
+                raise ValueError(text)
+            return value
         return kind(opt[name])
     except ValueError:
         raise Fail(1, "--%s takes a number" % name)
@@ -1090,6 +1095,14 @@ def no_such_number(name):
     raise ValueError(name)
 
 
+def real_number(text):
+    """A number of a value that is JSON; one too big to be a number makes the value text."""
+    v = float(text)
+    if v in (float("inf"), float("-inf")):
+        raise ValueError(text)
+    return v if any(c in text for c in ".eE") else int(text)
+
+
 def pairs(items, into=None):
     """key=value items as a request: true, false and numbers as such, the rest as text."""
     m = {} if into is None else into
@@ -1098,11 +1111,11 @@ def pairs(items, into=None):
         if not eq or not key:
             raise Fail(1, "not key=value: " + pair)
         try:
-            v = json.loads(value, parse_constant=no_such_number)
+            # (as both helpers read it: exactly JSON, with no space around it and no number too big to be one)
+            if value != value.strip():
+                raise ValueError(value)
+            v = json.loads(value, parse_constant=no_such_number, parse_float=real_number, parse_int=real_number)
         except ValueError:
-            v = value
-        # (as both helpers read it: no space around the value, and no number too big to be one)
-        if value != value.strip() or (isinstance(v, float) and v in (float("inf"), float("-inf"))):
             v = value
         m[key] = v
     return m
@@ -1189,7 +1202,7 @@ NO_HID = ("this build of LiteBro has no virtual mouse and keyboard: update it on
 ASSISTIVE_OFF = ("note: AssistiveTouch is off on the phone, and an iPhone has a pointer only with it: the mouse moved "
                  "nothing. Switch it on: iphone hid assistive on (or Settings, Accessibility, Touch, AssistiveTouch).")
 KEYBOARD_STAYS = ("note: the virtual keyboard stays attached for %d s after its last key, and the on-screen keyboard "
-                  "is hidden meanwhile (iphone hid off removes it now).")
+                  "is hidden meanwhile (iphone hid off%s removes it now).")
 # What opening the kernel's maker of devices said when no device was made
 OPEN_CODES = {"0xe00002c1": ": not privileged, the right is not in this build's signature",
               "0xe00002e2": ": not permitted, the sandbox of this build does not let it",
@@ -1305,7 +1318,8 @@ def cmd_scroll(argv):
     if len(pos) == 2:
         if not (pos[1].isascii() and pos[1].isdigit()):
             raise Fail(1, "not a number of notches: " + pos[1])
-        count = min(max(int(pos[1]), 1), 100)
+        short = pos[1].lstrip("0")  # (the number counts, not how long it is written)
+        count = 1 if not short else 100 if len(short) > 9 else min(max(int(short), 1), 100)
     wheel, pan = ways[pos[0]]
     place = {"hid": "mouse"}
     if "x" in opt:
@@ -1330,7 +1344,8 @@ MODIFIERS = {"ctrl": 0x01, "control": 0x01, "shift": 0x02, "alt": 0x04, "option"
 # System keys: usages of the Consumer page (Menu is the Home button, Power the side one)
 SYSTEM_KEYS = {"home": 0x40, "side": 0x30, "volup": 0xE9, "voldown": 0xEA, "mute": 0xE2}
 LEAVES = ("%s takes LiteBro off the screen: files, taps and text stop answering until the person opens LiteBro "
-          "again, and nothing from the computer can bring it back. Add --yes to send it.")
+          "again (from the computer only a click of the virtual mouse on its icon through the screen broadcast might "
+          "bring it back, and that is untested). Add --yes to send it.")
 
 
 def usage_number(text):
@@ -1369,9 +1384,10 @@ def chord_of(text):
     return modifiers, usage
 
 
-def keyboard_note(told):
+def keyboard_note(told, opt):
+    # (the app and the broadcast extension each hold their own devices)
     if "keptFor" in told:
-        note(KEYBOARD_STAYS % told["keptFor"])
+        note(KEYBOARD_STAYS % (told["keptFor"], " --via screen" if opt.get("via") == "screen" else ""))
 
 
 def cmd_tap(argv, hold=False):
@@ -1461,7 +1477,7 @@ def cmd_type(argv):
               "type %d characters%s by the keyboard" % (len(keys), " and enter" if "enter" in opt else ""))
         if len(keys) != len(lines):
             note("note: the characters that have no key on a US keyboard were left out.")
-        return keyboard_note(told)
+        return keyboard_note(told, opt)
     if "via" in opt:
         raise Fail(1, "--via goes with --hid: text without it is put into LiteBro's own field by the app")
     server = need("files")
@@ -1497,7 +1513,7 @@ def cmd_key(argv):
         # (cmd+h leaves LiteBro: its own picture would show nothing of it)
         acted(opt, lambda: told.update(hid_steps(server, name, steps)), "key %s x%d by the keyboard" % (pos[0].lower(), count),
               own=(modifiers, usage) != (MODIFIERS["cmd"], 0x0B))
-        return keyboard_note(told)
+        return keyboard_note(told, opt)
     if len(pos) != 1 or pos[0] not in keys or "ms" in opt or "via" in opt or "yes" in opt:
         raise Fail(1, "key backspace|enter [--count N], or key <chord> --hid for the keys of a keyboard")
     count = max(1, number(opt, "count", 1, int))

@@ -33,6 +33,11 @@ final class FileShare: ObservableObject {
             root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             wholePhone = false
         }
+        // LiteBro off the screen takes no more requests: a virtual keyboard left attached would keep the
+        // on-screen keyboard hidden in every app
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in
+            VirtualHID.off()
+        }
     }
 
     /// Face ID (or the passcode) first; a new secret every time, so an old address stops working
@@ -92,6 +97,7 @@ final class FileShare: ObservableObject {
         timer = nil
         server?.stop()
         server = nil
+        VirtualHID.off()
         running = false
         url = nil
         until = nil
@@ -261,6 +267,11 @@ private final class DAVHandler: HTTPHandler {
         if path == "/\(token)/_touch" {
             guard ScreenShare.control else { return channel.respond(403, keepAlive: keepAlive) }
             if h.method == "POST", let m = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
+                if let hid = m["hid"] as? String {
+                    // A virtual mouse, touch screen or keyboard: answered with what was made and sent
+                    let info = VirtualHID.request(hid, m)
+                    return channel.respond(200, headers: [("Content-Type", "application/json")], body: Data(info.utf8), keepAlive: keepAlive)
+                }
                 if let b = m["button"] as? String {
                     Touch.button(b == "side" ? 0x30 : 0x40)
                 } else if let text = m["type"] as? String {

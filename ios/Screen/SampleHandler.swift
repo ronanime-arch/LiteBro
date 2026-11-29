@@ -60,6 +60,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         if revokeWatch != NOTIFY_TOKEN_INVALID { notify_cancel(revokeWatch); revokeWatch = NOTIFY_TOKEN_INVALID }
         frames.close()
         server.stop()
+        VirtualHID.off()
     }
 
     /// `off`: the showing was on and ends here (a start that failed has left its own reason for the app)
@@ -220,6 +221,21 @@ private final class ScreenHandler: HTTPHandler {
             // Only while the app allows it: the same secret, Face ID for control on top
             guard ScreenShare.token == token, ScreenShare.control,
                   let m = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return channel.respond(403) }
+            if let hid = m["hid"] as? String {
+                // A virtual mouse, touch screen or keyboard (`VirtualHID`): they need no way to the HID event
+                // system, which the sandbox here closes. Off this queue: the first request waits for the device.
+                var q = m
+                if let x = m["x"] as? Double, let y = m["y"] as? Double {
+                    let upright = Self.upright(x, y, frames.orientation)
+                    q["x"] = upright.0
+                    q["y"] = upright.1
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let info = VirtualHID.request(hid, q)
+                    channel.respond(200, headers: [("Content-Type", "application/json")], body: Data(info.utf8))
+                }
+                return
+            }
             if let b = m["button"] as? String {
                 Touch.button(b == "side" ? 0x30 : 0x40)
             } else if let p = (m["t"] as? String).flatMap(Touch.Phase.init(rawValue:)),

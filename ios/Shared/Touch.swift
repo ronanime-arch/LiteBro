@@ -60,9 +60,11 @@ enum Touch {
         return made
     }
 
-    /// What can be made, for the computer's check; `recipes`: the ready sets of options a request can name
+    /// What can be made, for the computer's check; `recipes`: the ready sets of options a request can name;
+    /// `hid`: the requests of a virtual mouse and keyboard are known (`VirtualHID`)
     static var report: String {
-        "{\"available\":\(available),\"simple\":\(createSimple != nil),\"withType\":\(createWithType != nil),\"bks\":\(digitizerInfo != nil),\"recipes\":[\"trollvnc\"]}"
+        "{\"available\":\(available),\"simple\":\(createSimple != nil),\"withType\":\(createWithType != nil),\"bks\":\(digitizerInfo != nil),"
+            + "\"recipes\":[\"trollvnc\"],\"hid\":\(VirtualHID.can)}"
     }
 
     // IOHIDEventTypes.h
@@ -244,6 +246,14 @@ enum Touch {
                   let responder = kw.1?.value(forKey: "firstResponder") as? UIKeyInput else { return }
             if text == "\u{8}" { responder.deleteBackward() } else { responder.insertText(text) }
         }
+    }
+
+    /// An event made elsewhere (the buttons of a virtual mouse), sent the way the Home button is
+    static func post(_ event: UnsafeMutableRawPointer, sender: UInt64) -> Bool {
+        guard let client = client("plain"), let dispatch else { return false }
+        setSender?(event, sender)
+        dispatch(client, event)
+        return true
     }
 
     /// A button: Home (consumer page 0x0C, menu 0x40) or the side button (power 0x30)

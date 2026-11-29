@@ -10,6 +10,15 @@
 	<true/>
 	<key>com.apple.private.hid.manager.client</key>
 	<true/>
+	<key>com.apple.hid.manager.user-access-device</key>
+	<true/>
+	<key>com.apple.developer.hid.virtual.device</key>
+	<true/>
+	<key>com.apple.security.iokit-user-client-class</key>
+	<array>
+		<string>IOHIDResourceDeviceUserClient</string>
+		<string>IOHIDUserDevice</string>
+	</array>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.io.github.ronanime-arch.LiteBro</string>

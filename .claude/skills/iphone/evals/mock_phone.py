@@ -856,7 +856,7 @@ class VirtualHID:
         if name == "consumer":
             usage = swift_int(m, "usage", 0, 0x29C)
             if not usage:
-                return {"error": "usage: 1…668 of the Consumer page"}
+                return {"error": "usage: 1..668 of the Consumer page"}
             d = self.device("consumer", m, info)
             if not d:
                 return info

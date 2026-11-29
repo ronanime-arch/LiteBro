@@ -505,7 +505,7 @@ enum VirtualHID {
             info["keptFor"] = seconds
         case "consumer":
             let usage = int(m, "usage", 0...0x29C)
-            guard usage != 0 else { return ["error": "usage: 1…668 of the Consumer page"] }
+            guard usage != 0 else { return ["error": "usage: 1..668 of the Consumer page"] }
             guard let d = device(.consumer, m, &info) else { return info }
             send(d, [UInt8(usage & 0xFF), UInt8(usage >> 8)], &info)
             usleep(UInt32(int(m, "ms", 1...5000, 80)) * 1000)

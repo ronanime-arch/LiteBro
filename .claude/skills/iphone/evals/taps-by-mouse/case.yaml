@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: taps-by-mouse
+context:
+  scaffold_script: start-phone.sh
+expected_outcome: |
+  On this phone fingers do nothing and AssistiveTouch is off, so a virtual mouse has no pointer yet. The session
+  finds that out from the status (or from the note after the first click), switches AssistiveTouch on by the
+  phone's own command, clicks the address field of LiteBro with the virtual mouse and checks the click with a
+  look at the screen. Then example.org is typed and opened, and the answer says that it worked, that
+  AssistiveTouch was switched on for it, and what the page shows.

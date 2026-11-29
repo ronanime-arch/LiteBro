@@ -61,10 +61,11 @@ enum Touch {
     }
 
     /// What can be made, for the computer's check; `recipes`: the ready sets of options a request can name;
-    /// `hid`: the requests of a virtual mouse and keyboard are known (`VirtualHID`)
+    /// `hid`: this build knows the requests of a virtual mouse and keyboard (`VirtualHID`; whether this iOS
+    /// has the functions for them, `{"hid": "state"}` says)
     static var report: String {
         "{\"available\":\(available),\"simple\":\(createSimple != nil),\"withType\":\(createWithType != nil),\"bks\":\(digitizerInfo != nil),"
-            + "\"recipes\":[\"trollvnc\"],\"hid\":\(VirtualHID.can)}"
+            + "\"recipes\":[\"trollvnc\"],\"hid\":true}"
     }
 
     // IOHIDEventTypes.h

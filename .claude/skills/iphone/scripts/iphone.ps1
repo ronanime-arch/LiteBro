@@ -452,7 +452,12 @@ function Has-Field($obj, [string]$name) {
 # The value of key=value as JSON text: true, false, null and numbers as such, quoted JSON as it is, the rest as text
 function Json-Literal([string]$value) {
     if ($value -cmatch '^(true|false|null)$') { return $value }
-    if ($value -cmatch '^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$') { return $value }
+    if ($value -cmatch '^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$') {
+        # (a number too big to be one goes as the text it is, as iphone.py sends it)
+        $n = 0.0
+        if ([double]::TryParse($value, [System.Globalization.NumberStyles]::Float, $Inv, [ref]$n) -and -not [double]::IsInfinity($n)) { return $value }
+        return Json-String $value
+    }
     if ($value.Length -gt 0 -and '"{['.IndexOf($value[0]) -ge 0) {
         $got = From-Json $value
         if ($got.Ok) { return $value }
@@ -2185,7 +2190,9 @@ function Cmd-Scroll($argv) {
         $digits = [string]$a.Pos[1]
         if ($digits -cnotmatch '\A[0-9]+\z') { Fail 1 ('not a number of notches: ' + $digits) }
         $count = 100
-        if ($digits.Length -le 9) { $count = [Math]::Min([Math]::Max([int]::Parse($digits, $Inv), 1), 100) }
+        $short = $digits.TrimStart('0')   # (the number counts, not how long it is written)
+        if ($short.Length -eq 0) { $count = 1 }
+        elseif ($short.Length -le 9) { $count = [Math]::Min([Math]::Max([int]::Parse($short, $Inv), 1), 100) }
     }
     $place = New-Object System.Collections.Specialized.OrderedDictionary
     $place['hid'] = 'mouse'

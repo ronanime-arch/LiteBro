@@ -118,10 +118,12 @@ enum VirtualHID {
     // The makers of events take their last arguments as zeros here and the fields are set after: the headers
     // could not be read, and the versions differ in whether an "old buttons" or a "number" argument is there
     private typealias PointerEvent = @convention(c) (CFAllocator?, UInt64, Double, Double, Double, UInt32, UInt32, UInt32) -> UnsafeMutableRawPointer?
-    private typealias ButtonEvent = @convention(c) (CFAllocator?, UInt64, UInt32, UInt32, UInt32, UInt32) -> UnsafeMutableRawPointer?
+    // (the two numbers at the end: one version takes a pressure, and it would read it from a register nobody set)
+    private typealias ButtonEvent = @convention(c) (CFAllocator?, UInt64, UInt32, UInt32, UInt32, UInt32, Double, Double) -> UnsafeMutableRawPointer?
     private typealias ScrollEvent = @convention(c) (CFAllocator?, UInt64, Double, Double, Double, UInt32) -> UnsafeMutableRawPointer?
     private typealias SetPhase = @convention(c) (UnsafeMutableRawPointer, UInt16) -> Void
     private typealias SetInteger = @convention(c) (UnsafeMutableRawPointer, UInt32, Int) -> Void
+    private typealias SetFloat = @convention(c) (UnsafeMutableRawPointer, UInt32, Double) -> Void
     private typealias Append = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer, UInt32) -> Void
     private typealias Enabled = @convention(c) () -> UInt8
     private typealias SetEnabled = @convention(c) (UInt8) -> Void
@@ -153,6 +155,7 @@ enum VirtualHID {
     private static let scrollEvent = fn(iokit, "IOHIDEventCreateScrollEvent", ScrollEvent.self)
     private static let setPhase = fn(iokit, "IOHIDEventSetPhase", SetPhase.self)
     private static let setInteger = fn(iokit, "IOHIDEventSetIntegerValue", SetInteger.self)
+    private static let setFloat = fn(iokit, "IOHIDEventSetFloatValue", SetFloat.self)
     private static let append = fn(iokit, "IOHIDEventAppendEvent", Append.self)
     private static let assistiveEnabled = fn(accessibility, "_AXSAssistiveTouchEnabled", Enabled.self)
     private static let assistiveSetEnabled = fn(accessibility, "_AXSAssistiveTouchSetEnabled", SetEnabled.self)
@@ -160,7 +163,7 @@ enum VirtualHID {
     // IOHIDEventFieldDefs.h: (event type << 16) | the field's number
     private static let fieldPointerButtons: UInt32 = (17 << 16) | 3
     private static let fieldButtonMask: UInt32 = (2 << 16) | 0, fieldButtonNumber: UInt32 = (2 << 16) | 1
-    private static let fieldButtonState: UInt32 = (2 << 16) | 4
+    private static let fieldButtonPressure: UInt32 = (2 << 16) | 3, fieldButtonState: UInt32 = (2 << 16) | 4
 
     /// Whether this iOS has the functions at all (whether the kernel lets a device be made, only making one tells)
     static var can: Bool { create != nil && handleReport != nil }
@@ -176,6 +179,7 @@ enum VirtualHID {
         var service: UInt64?             // the registry id of its event service: the sender of its events
         var serviceClass = ""
         var x = 0.5, y = 0.5             // where the pointer or the finger was last sent
+        var held = false                 // its own last report holds a button, or the finger on the glass
         var buttons: UInt32 = 0          // the buttons last said by an event
         var last: UInt64 = 0             // when the last report went, uptime in ns
 
@@ -189,8 +193,10 @@ enum VirtualHID {
     private static let queue = DispatchQueue(label: "litebro.hid")
     private static var devices: [Kind: Device] = [:]
     private static var count = 0
-    /// The use a keyboard was last kept for: a later one, or its removal, outdates the timer of an earlier
+    /// The use a keyboard was last kept for: a later one, or its removal, outdates the timer of an earlier.
+    /// Every use has a number of its own, so the timer of a keyboard that is gone never fits the next one.
     private static var uses: [Kind: Int] = [:]
+    private static var lastUse = 0
 
     /// The device of a kind, made at the first request for it. Nil with `info["error"]` when the kernel refused.
     private static func device(_ kind: Kind, _ m: [String: Any], _ info: inout [String: Any]) -> Device? {
@@ -252,13 +258,65 @@ enum VirtualHID {
     private static func remove(_ kind: Kind) {
         uses[kind] = nil
         guard let d = devices.removeValue(forKey: kind) else { return }
+        // What it holds is let go first: nothing says the system does that for a device that vanishes
+        var unused: [String: Any] = [:]
+        let letGo = d.held || d.buttons != 0
+        if d.held, let rest = atRest(kind, d) { send(d, rest, &unused) }
+        if d.buttons != 0 { _ = say(d, buttons: 0) }
+        if letGo { usleep(30_000) }
         // The last reference: the kernel's device goes with it
         Unmanaged<AnyObject>.fromOpaque(d.ref).release()
     }
 
+    /// The report of a pointing device with nothing pressed, where it is
+    private static func atRest(_ kind: Kind, _ d: Device) -> [UInt8]? {
+        var report: [UInt8]
+        switch kind {
+        case .mouse:
+            report = [0]
+            report += word(d.x)
+            report += word(d.y)
+            report += [0, 0]
+        case .relative:
+            report = [0, 0, 0, 0, 0, 0]
+        case .touch:
+            report = [0, 0]
+            report += word(d.x)
+            report += word(d.y)
+        default:
+            return nil
+        }
+        return report
+    }
+
+    /// The state of the buttons said by an event of the device, as the kernel makes it for a mouse: a pointer
+    /// event with the buttons held and, inside it, an event for every button that changed. Nil: the device's
+    /// service is not known, or this iOS has no functions for the event.
+    private static func say(_ d: Device, buttons: UInt32) -> Bool? {
+        let now = mach_absolute_time()
+        guard let sender = d.service, let pointerEvent, let buttonEvent, let setInteger, let append,
+              let event = pointerEvent(kCFAllocatorDefault, now, 0, 0, 0, 0, 0, 0) else { return nil }
+        setInteger(event, fieldPointerButtons, Int(buttons))
+        for n in 0..<3 where (buttons ^ d.buttons) & (UInt32(1) << UInt32(n)) != 0 {
+            guard let one = buttonEvent(kCFAllocatorDefault, now, 0, 0, 0, 0, 0, 0) else { continue }
+            let down = buttons & (UInt32(1) << UInt32(n)) != 0
+            setInteger(one, fieldButtonMask, Int(buttons))
+            setInteger(one, fieldButtonNumber, n + 1)
+            setInteger(one, fieldButtonState, down ? 1 : 0)
+            setFloat?(one, fieldButtonPressure, down ? 1 : 0)
+            append(event, one, 0)
+            Unmanaged<AnyObject>.fromOpaque(one).release()
+        }
+        d.buttons = buttons
+        let sent = Touch.post(event, sender: sender)
+        Unmanaged<AnyObject>.fromOpaque(event).release()
+        return sent
+    }
+
     /// A keyboard hides the on-screen keyboard everywhere while it is attached: it goes after `seconds` unused
     private static func keep(_ kind: Kind, seconds: Int) {
-        let use = (uses[kind] ?? 0) + 1
+        lastUse += 1
+        let use = lastUse
         uses[kind] = use
         queue.asyncAfter(deadline: .now() + .seconds(seconds)) {
             if uses[kind] == use { remove(kind) }
@@ -459,6 +517,7 @@ enum VirtualHID {
                 report += word(d.y)
             }
             send(d, report, &info)
+            d.held = report[0] != 0
             info["assistiveTouch"] = orNull(assistive)
         case "event", "scroll":
             let kind = (m["of"] as? String).flatMap(Kind.init(rawValue:)) ?? .mouse
@@ -471,45 +530,38 @@ enum VirtualHID {
             // (icli's finding: a button change right after a report is lost)
             let since = DispatchTime.now().uptimeNanoseconds &- d.last
             if since < 20_000_000 { usleep(UInt32((20_000_000 - since) / 1000)) }
-            let now = mach_absolute_time()
-            var event: UnsafeMutableRawPointer?
+            var sent: Bool?
             if name == "scroll" {
-                event = scrollEvent?(kCFAllocatorDefault, now, double(m, "dx"), double(m, "dy"), 0, 0)
-                let phase = int(m, "phase", 0...255)
-                if let event, phase != 0 { setPhase?(event, UInt16(phase)) }
-            } else if let setInteger, let buttonEvent, let append {
-                // As the kernel makes it for a mouse: a pointer event with the buttons held, and inside it an
-                // event for every button that changed
-                let buttons = UInt32(int(m, "buttons", 0...7))
-                event = pointerEvent?(kCFAllocatorDefault, now, 0, 0, 0, 0, 0, 0)
-                if let event {
-                    setInteger(event, fieldPointerButtons, Int(buttons))
-                    for n in 0..<3 where (buttons ^ d.buttons) & (UInt32(1) << UInt32(n)) != 0 {
-                        guard let one = buttonEvent(kCFAllocatorDefault, now, 0, 0, 0, 0) else { continue }
-                        setInteger(one, fieldButtonMask, Int(buttons))
-                        setInteger(one, fieldButtonNumber, n + 1)
-                        setInteger(one, fieldButtonState, buttons & (UInt32(1) << UInt32(n)) != 0 ? 1 : 0)
-                        append(event, one, 0)
-                        Unmanaged<AnyObject>.fromOpaque(one).release()
-                    }
-                    d.buttons = buttons
+                if let event = scrollEvent?(kCFAllocatorDefault, mach_absolute_time(), double(m, "dx"), double(m, "dy"), 0, 0) {
+                    let phase = int(m, "phase", 0...255)
+                    if phase != 0 { setPhase?(event, UInt16(phase)) }
+                    sent = Touch.post(event, sender: sender)
+                    Unmanaged<AnyObject>.fromOpaque(event).release()
                 }
+            } else {
+                sent = say(d, buttons: UInt32(int(m, "buttons", 0...7)))
             }
-            guard let event else {
+            guard let sent else {
                 info["error"] = "this iOS has no functions to make the event"
                 return info
             }
-            info["dispatched"] = Touch.post(event, sender: sender)
-            Unmanaged<AnyObject>.fromOpaque(event).release()
+            info["dispatched"] = sent
             info["sender"] = hex64(sender)
             info["assistiveTouch"] = orNull(assistive)
         case "keyboard":
+            // (what to press is read before the keyboard is made: a request that names nothing must not
+            // leave a keyboard attached)
+            let text = m["text"] as? String
+            let usages = (m["usages"] as? [Int] ?? []).filter { (1...255).contains($0) }.prefix(6).map { UInt8($0) }
+            let modifiers = UInt8(int(m, "modifiers", 0...255))
+            guard text != nil || !usages.isEmpty || modifiers != 0 else { return ["error": "text, or usages and modifiers"] }
             guard let d = device(.keyboard, m, &info) else { return info }
-            if let text = m["text"] as? String {
-                // A request must not outlast the computer's patience: the rest is said back and sent again
+            if let text {
+                // A request must not outlast the computer's patience (about 4 s of typing): the rest is said
+                // back, to be sent again
                 var typed = 0, skipped = 0
-                let limit = 100
                 let ms = int(m, "ms", 1...1000, 12)
+                let limit = min(100, max(1, 4000 / (ms + 24)))
                 for c in text.prefix(limit) {
                     guard let k = usKey(c) else {
                         skipped += 1
@@ -522,9 +574,6 @@ enum VirtualHID {
                 info["skipped"] = skipped
                 info["rest"] = max(text.count - limit, 0)
             } else {
-                let usages = (m["usages"] as? [Int] ?? []).filter { (1...255).contains($0) }.prefix(6).map { UInt8($0) }
-                let modifiers = UInt8(int(m, "modifiers", 0...255))
-                guard !usages.isEmpty || modifiers != 0 else { return ["error": "text, or usages and modifiers"] }
                 chord(d, usages, modifiers, ms: int(m, "ms", 1...5000, 60), &info)
             }
             let seconds = int(m, "keep", 1...600, 30)

@@ -644,6 +644,7 @@ class VirtualHID:
         self.devices = {}       # kind -> {"made", "service", "class", "x", "y", "buttons", "held"}
         self.count = 0
         self.uses = {}
+        self.last_use = 0
         self.lock = threading.RLock()
 
     def off(self):
@@ -654,11 +655,12 @@ class VirtualHID:
     def remove(self, kind):
         self.uses.pop(kind, None)
         d = self.devices.pop(kind, None)
-        if d and d["held"] and kind in ("mouse", "relative", "touch"):
-            self.button(False)  # the device went with its button held: the system lets go
+        if d and (d["held"] or d["buttons"] & 1) and kind in ("mouse", "relative", "touch"):
+            self.button(False)  # the device lets go of what it holds before it goes
 
     def keep(self, kind, seconds):
-        use = self.uses.get(kind, 0) + 1
+        self.last_use += 1
+        use = self.last_use  # (a number of its own: the timer of a device that is gone never fits the next one)
         self.uses[kind] = use
 
         def gone():
@@ -794,10 +796,10 @@ class VirtualHID:
                 stride = swift_int(m, "step", 0, 127)
                 if stride > 0:
                     pause = swift_int(m, "interval", 1, 50, 8)
-                    whole = (max(abs(dx), abs(dy)) + stride - 1) // stride
+                    way = (max(abs(dx), abs(dy)) + stride - 1) // stride
                     at = [0, 0]
-                    for i in range(1, min(whole, 4000 // pause) + 1):
-                        to = [whole_part(dx * i, whole), whole_part(dy * i, whole)]
+                    for i in range(1, min(way, 4000 // pause) + 1):
+                        to = [whole_part(dx * i, way), whole_part(dy * i, way)]
                         self.send(info, [buttons] + step(to[0] - at[0]) + step(to[1] - at[1]) + [0])
                         went(to[0] - at[0], to[1] - at[1])
                         at = to
@@ -843,13 +845,21 @@ class VirtualHID:
             info["assistiveTouch"] = ph.assistive
             return info
         if name == "keyboard":
+            usages = m.get("usages")
+            usages = [int(u) for u in usages] if isinstance(usages, list) and all(
+                (whole(u) and abs(u) < 2 ** 63) or isinstance(u, bool) for u in usages) else []
+            usages = [u for u in usages if 1 <= u <= 255][:6]
+            modifiers = swift_int(m, "modifiers", 0, 255)
+            if not isinstance(m.get("text"), str) and not usages and not modifiers:
+                return {"error": "text, or usages and modifiers"}
             d = self.device("keyboard", m, info)
             if not d:
                 return info
             if isinstance(m.get("text"), str):
                 all_of = characters(m["text"])
                 typed, skipped, text = 0, 0, ""
-                for c in all_of[:100]:
+                limit = min(100, max(1, 4000 // (swift_int(m, "ms", 1, 1000, 12) + 24)))
+                for c in all_of[:limit]:
                     key = us_key(c)
                     if key is None:
                         skipped += 1
@@ -857,16 +867,10 @@ class VirtualHID:
                     self.chord(info, [key[0]], 2 if key[1] else 0)
                     typed += 1
                     text += "\n" if c in ("\r", "\r\n") else c
-                info.update(typed=typed, skipped=skipped, rest=max(len(all_of) - 100, 0))
+                info.update(typed=typed, skipped=skipped, rest=max(len(all_of) - limit, 0))
                 if text:
                     ph.event({"kind": "keys", "text": text, "via": self.via, "real": True})
             else:
-                usages = m.get("usages")
-                usages = [int(u) for u in usages] if isinstance(usages, list) and all(whole(u) or isinstance(u, bool) for u in usages) else []
-                usages = [u for u in usages if 1 <= u <= 255][:6]
-                modifiers = swift_int(m, "modifiers", 0, 255)
-                if not usages and not modifiers:
-                    return {"error": "text, or usages and modifiers"}
                 self.chord(info, usages, modifiers)
                 ph.event({"kind": "chord", "usages": usages, "modifiers": modifiers, "via": self.via, "real": True})
                 if modifiers & 0x88 and usages == [0x0B]:  # Cmd+H of a hardware keyboard: the Home screen

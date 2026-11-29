@@ -1038,7 +1038,9 @@ def test_mouse(t):
         t.eq(asked(ph), [("mouse", 0), ("relative", None), ("relative", None), ("relative", 1), ("relative", 0)],
              "the button of the second mouse, made before it is pressed")
         # A touch screen instead of a mouse: the finger says it all
-        t.run("tap", "0.25", "0.75", "--mouse", "--opt", "device=touch", "--opt", "builtIn=true")
+        t.run("tap", "0.25", "0.75", "--mouse", "--opt", "device=touch", "--opt", "builtIn=true", "--opt", "note= 1", "--opt", "big=Infinity")
+        t.eq([(e["m"].get("note"), e["m"].get("big")) for e in ph.events if e["kind"] == "hid"][0], (" 1", "Infinity"),
+             "a value that is not exactly JSON goes as the text it is")
         events = ph.take_events()
         t.eq([(e["name"], e["m"].get("down"), e["m"].get("builtIn")) for e in events if e["kind"] == "hid"],
              [("touch", False, True), ("touch", False, True), ("touch", True, True), ("touch", False, True)])
@@ -1070,6 +1072,13 @@ def test_mouse(t):
         t.eq([(e["m"].get("x"), e["m"].get("y")) for e in events if e["kind"] == "hid"][0], (0.5, 0.4), "at the point")
         t.run("scroll", "right")
         t.eq([(e["wheel"], e["pan"]) for e in ph.take_events() if e["kind"] == "wheel"], [(0, 1)] * 3)
+        out, _ = t.run("scroll", "up", "0000000002")  # the number counts, not how long it is written
+        t.has(out, "scroll up x2 sent")
+        out, _ = t.run("scroll", "left", "12345678901")
+        t.has(out, "scroll left x100 sent")
+        ph.take_events()
+        _, err = t.run("scroll", "up", "2.5", code=1)
+        t.has(err, "not a number of notches: 2.5")
         _, err = t.run("scroll", "sideways", code=1)
         t.has(err, "scroll up|down|left|right")
         _, err = t.run("scroll", "up", "--x", "0.5", code=1)
@@ -1086,6 +1095,12 @@ def test_mouse(t):
         answer = json.loads(t.run("touch", "hid=relative", "dx=-30000", "step=1", "interval=50")[0])
         t.eq((answer["moved"], answer["reports"]), ({"dx": -80, "dy": 0}, 81), "no further than its time lets")
         t.eq(json.loads(t.run("touch", "hid=relative", "step=3")[0])["moved"], {"dx": 0, "dy": 0})
+        # A device that goes while it holds a button lets go of it first
+        ph.take_events()
+        t.run("touch", "hid=mouse", "x=0.5", "y=0.5", "buttons=1")
+        t.run("hid", "off", "mouse")
+        t.eq([e["t"] for e in pointers(ph)], ["down", "up"], "the button was let go before the mouse went")
+        t.run("touch", "hid=mouse", "x=0.5", "y=0.5")
         t.eq(json.loads(t.run("touch", '{"hid":"touch","x":1,"y":0,"down":true,"builtIn":true}')[0])["sent"], "0300ff7f0000")
         t.run("touch", "hid=touch", "builtIn=true")
         out, err = t.run("touch", "hid=dance", code=1)
@@ -1218,6 +1233,10 @@ def test_keys(t):
         t.eq([e["m"].get("ms") for e in ph.take_events() if e["kind"] == "hid"], [300])
         _, err = t.run("key", "cmd+h+j", "--hid", code=1)
         t.has(err, "one key in a chord")
+        _, err = t.run("key", "enter", "--hid", "--count", "5000000000", code=1)  # a whole number is one of 32 bits
+        t.has(err, "--count takes a number")
+        _, err = t.run("key", "enter", "--hid", "--count", "1_0", code=1)
+        t.has(err, "--count takes a number")
         _, err = t.run("key", "f13", "--hid", code=1)
         t.has(err, "no such key: f13")
         _, err = t.run("key", "escape", code=1)
@@ -1250,6 +1269,14 @@ def test_keys(t):
         t.run("key", "esc", "--hid")
         out, _ = t.run("hid", "off", "keyboard")
         t.eq(out, "removed    keyboard\n")
+        # A request that names nothing to press makes no keyboard (it would stay attached with nothing to remove it)
+        out, err = t.run("touch", "hid=keyboard", code=1)
+        t.has(out, '"error":"text, or usages and modifiers"')
+        t.eq(t.run("hid")[0], "devices    none made yet\nassistive  on\n")
+        # Slow keys: no more of them in a request than fit in its time, the rest is said back
+        answer = json.loads(t.run("touch", "hid=keyboard", "text=" + "a" * 120, "ms=100")[0])
+        t.eq((answer["typed"], answer["skipped"], answer["rest"]), (32, 0, 88))
+        t.run("hid", "off")
         ph.take_events()
         # System keys
         out, err = t.run("button", "volup", "--hid")

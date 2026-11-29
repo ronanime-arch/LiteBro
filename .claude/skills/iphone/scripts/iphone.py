@@ -143,6 +143,13 @@ def number(opt, name, default, kind=float):
     if name not in opt:
         return default
     try:
+        if kind is int:
+            # A whole number as both helpers read it: a sign and the digits 0-9, within 32 bits
+            text = opt[name].strip(" \t\n\r\x0b\x0c")
+            digits = text[1:] if text[:1] in ("+", "-") else text
+            if not (digits.isascii() and digits.isdigit()) or not -2 ** 31 <= int(text) < 2 ** 31:
+                raise ValueError(text)
+            return int(text)
         return kind(opt[name])
     except ValueError:
         raise Fail(1, "--%s takes a number" % name)
@@ -1078,6 +1085,11 @@ def coordinate(text, side, opt):
     return min(max(v / float(size[side]), 0.0), 1.0)
 
 
+def no_such_number(name):
+    """NaN and Infinity are no JSON: a value with one of them goes as the text it is."""
+    raise ValueError(name)
+
+
 def pairs(items, into=None):
     """key=value items as a request: true, false and numbers as such, the rest as text."""
     m = {} if into is None else into
@@ -1086,9 +1098,13 @@ def pairs(items, into=None):
         if not eq or not key:
             raise Fail(1, "not key=value: " + pair)
         try:
-            m[key] = json.loads(value)
+            v = json.loads(value, parse_constant=no_such_number)
         except ValueError:
-            m[key] = value
+            v = value
+        # (as both helpers read it: no space around the value, and no number too big to be one)
+        if value != value.strip() or (isinstance(v, float) and v in (float("inf"), float("-inf"))):
+            v = value
+        m[key] = v
     return m
 
 

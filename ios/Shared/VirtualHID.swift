@@ -365,7 +365,8 @@ enum VirtualHID {
     ///
     /// - `mouse` {x, y, buttons, wheel, pan}: a report of the absolute mouse; x, y are 0…1 of the screen and stay
     ///   where they were when left out; buttons: 1 left, 2 right, 4 middle
-    /// - `relative` {dx, dy, buttons, wheel}: a report of the ordinary mouse
+    /// - `relative` {dx, dy, buttons, wheel}: a report of the ordinary mouse; with `step` (and `interval`, ms) the
+    ///   way is made as many small steps, and `moved` in the answer says how far it got
     /// - `touch` {x, y, down, range}: a report of the touch screen; `integrated` (true unless said) and `builtIn`
     ///   are the properties it is made with
     /// - `event` {buttons, of}: the buttons said by an event of the device `of` (mouse unless said), as icli does:
@@ -419,8 +420,34 @@ enum VirtualHID {
                 report.append(byte(int(m, "wheel", -127...127)))
                 report.append(byte(int(m, "pan", -127...127)))
             case .relative:
-                report += step(int(m, "dx", -32767...32767))
-                report += step(int(m, "dy", -32767...32767))
+                var dx = int(m, "dx", -32767...32767), dy = int(m, "dy", -32767...32767)
+                let chunk = int(m, "step", 0...127)
+                if chunk > 0 {
+                    // A long way as many small steps: the system speeds a fast mouse up and moves a slow one
+                    // evenly, so the way made can be counted. No more steps than fit in about 4 s: `moved`
+                    // says how far it got, and the caller asks for the rest.
+                    let pause = int(m, "interval", 1...50, 8)
+                    let whole = (max(abs(dx), abs(dy)) + chunk - 1) / chunk
+                    let steps = min(whole, 4000 / pause)
+                    var wentX = 0, wentY = 0, i = 1
+                    while i <= steps {
+                        let toX = dx * i / whole, toY = dy * i / whole
+                        var piece: [UInt8] = [buttons]
+                        piece += step(toX - wentX)
+                        piece += step(toY - wentY)
+                        piece.append(0)
+                        send(d, piece, &info)
+                        wentX = toX
+                        wentY = toY
+                        usleep(UInt32(pause) * 1000)
+                        i += 1
+                    }
+                    info["moved"] = ["dx": wentX, "dy": wentY]
+                    dx = 0
+                    dy = 0
+                }
+                report += step(dx)
+                report += step(dy)
                 report.append(byte(int(m, "wheel", -127...127)))
             default:
                 // The finger on the glass (the tip switch) and near it (in range: the same unless said)

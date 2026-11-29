@@ -628,6 +628,11 @@ def step(v):
     return [n & 0xFF, n >> 8]
 
 
+def whole_part(a, b):
+    """a / b as Swift divides whole numbers: towards zero."""
+    return abs(a) // b * (1 if a >= 0 else -1)
+
+
 class VirtualHID:
     """VirtualHID.swift in one process: LiteBro ("app") or its broadcast extension ("screen").
 
@@ -780,9 +785,26 @@ class VirtualHID:
             elif name == "relative":
                 dx, dy = swift_int(m, "dx", -32767, 32767), swift_int(m, "dy", -32767, 32767)
                 wheel = swift_int(m, "wheel", -127, 127)
+
+                def went(by_x, by_y):
+                    # (this made-up pointer goes a thousandth of the screen for a count, at any speed)
+                    if by_x or by_y:
+                        self.move(min(max(ph.pointer[0] + by_x / 1000.0, 0.0), 1.0), min(max(ph.pointer[1] + by_y / 1000.0, 0.0), 1.0))
+
+                stride = swift_int(m, "step", 0, 127)
+                if stride > 0:
+                    pause = swift_int(m, "interval", 1, 50, 8)
+                    whole = (max(abs(dx), abs(dy)) + stride - 1) // stride
+                    at = [0, 0]
+                    for i in range(1, min(whole, 4000 // pause) + 1):
+                        to = [whole_part(dx * i, whole), whole_part(dy * i, whole)]
+                        self.send(info, [buttons] + step(to[0] - at[0]) + step(to[1] - at[1]) + [0])
+                        went(to[0] - at[0], to[1] - at[1])
+                        at = to
+                    info["moved"] = {"dx": at[0], "dy": at[1]}
+                    dx = dy = 0
                 self.send(info, [buttons] + step(dx) + step(dy) + [wheel])
-                if dx or dy:
-                    self.move(min(max(ph.pointer[0] + dx / 1000.0, 0.0), 1.0), min(max(ph.pointer[1] + dy / 1000.0, 0.0), 1.0))
+                went(dx, dy)
                 if wheel:
                     ph.event({"kind": "wheel", "wheel": wheel, "pan": 0, "via": self.via, "real": True})
                 held = bool(buttons & 1)

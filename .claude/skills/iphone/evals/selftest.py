@@ -1079,6 +1079,13 @@ def test_mouse(t):
         t.eq((answer["device"], answer["sent"], answer["result"], answer["service"]), ("mouse", "00004000400000", "0x0", "0x100000a01"))
         t.eq(json.loads(t.run("touch", "hid=relative", "dx=-2", "dy=300", "buttons=1", "wheel=-1")[0])["sent"], "01feff2c01ff")
         t.eq(json.loads(t.run("touch", "hid=relative")[0])["sent"], "000000000000", "the button let go")
+        # A long way of the ordinary mouse in small steps, as far as fits in the time
+        ph.take_events()
+        answer = json.loads(t.run("touch", "hid=relative", "dx=10", "dy=-5", "step=2")[0])
+        t.eq((answer["moved"], answer["reports"], answer["sent"]), ({"dx": 10, "dy": -5}, 6, "000000000000"), "five steps and a rest")
+        answer = json.loads(t.run("touch", "hid=relative", "dx=-30000", "step=1", "interval=50")[0])
+        t.eq((answer["moved"], answer["reports"]), ({"dx": -80, "dy": 0}, 81), "no further than its time lets")
+        t.eq(json.loads(t.run("touch", "hid=relative", "step=3")[0])["moved"], {"dx": 0, "dy": 0})
         t.eq(json.loads(t.run("touch", '{"hid":"touch","x":1,"y":0,"down":true,"builtIn":true}')[0])["sent"], "0300ff7f0000")
         t.run("touch", "hid=touch", "builtIn=true")
         out, err = t.run("touch", "hid=dance", code=1)

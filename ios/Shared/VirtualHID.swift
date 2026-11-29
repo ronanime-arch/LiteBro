@@ -282,7 +282,7 @@ enum VirtualHID {
         info["sent"] = report.map { String(format: "%02x", $0) }.joined()
         // (the first refusal stays: later reports of the same request would hide it)
         if info["result"] == nil || result != 0 && info["result"] as? String == "0x0" { info["result"] = hex32(result) }
-        if result != 0 { info["error"] = "the kernel refused the report" }
+        if result != 0, info["error"] == nil { info["error"] = "the kernel refused the report: " + hex32(result) }
         return result == 0
     }
 

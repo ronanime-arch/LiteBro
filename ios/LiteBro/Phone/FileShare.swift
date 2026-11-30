@@ -16,6 +16,9 @@ final class FileShare: ObservableObject {
     @Published private(set) var url: String?
     @Published private(set) var until: Date?
     @Published var error: String?
+    /// The bound port and the secret, for the cloud relay that asks this server at 127.0.0.1
+    private(set) var port: Int?
+    private(set) var token: String?
 
     /// The phone's storage when the sandbox lets it be read, else the app's own Documents
     let root: URL
@@ -41,19 +44,22 @@ final class FileShare: ObservableObject {
     }
 
     /// Face ID (or the passcode) first; a new secret every time, so an old address stops working
-    func start(minutes: Int, readOnly: Bool) {
+    /// `cloud`: also through the relay for a session in the cloud (see `CloudRelay`), and then without Wi-Fi too
+    func start(minutes: Int, readOnly: Bool, cloud: String? = nil) {
         let ctx = LAContext()
         ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: L("Открыть файлы телефона для компьютера")) { ok, _ in
             DispatchQueue.main.async {
                 guard ok else { return }
-                self.run(minutes: minutes, readOnly: readOnly)
+                if !(cloud != nil && self.running) { self.run(minutes: minutes, readOnly: readOnly, cloud: cloud != nil) }
+                if let relay = cloud, self.running { CloudRelay.shared.start(relay: relay) }
             }
         }
     }
 
-    private func run(minutes: Int, readOnly: Bool) {
+    private func run(minutes: Int, readOnly: Bool, cloud: Bool) {
         stop()
-        guard let ip = MiniHTTP.address() else {
+        // Through the cloud the server is asked at 127.0.0.1: the mobile network is enough
+        guard let ip = MiniHTTP.address() ?? (cloud ? "127.0.0.1" : nil) else {
             error = L("Телефон не подключён к сети Wi-Fi.")
             return
         }
@@ -76,6 +82,8 @@ final class FileShare: ObservableObject {
                 return
             }
             server = s
+            self.port = port
+            self.token = token
             url = "http://\(ip):\(port)/\(token)/"
             running = true
             error = nil
@@ -93,6 +101,9 @@ final class FileShare: ObservableObject {
     }
 
     func stop() {
+        if CloudRelay.shared.running { CloudRelay.shared.stop() }
+        port = nil
+        token = nil
         timer?.invalidate()
         timer = nil
         server?.stop()

@@ -6,6 +6,9 @@ import SwiftUI
 struct PhoneAccessView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var files = FileShare.shared
+    @ObservedObject private var cloud = CloudRelay.shared
+    @AppStorage("cloudRelay") private var relay = CloudRelay.defaultRelay
+    @AppStorage("cloudBackground") private var background = true
     @AppStorage("filesMinutes") private var minutes = 30
     @AppStorage("filesReadOnly") private var readOnly = false
     @AppStorage("screenControl") private var control = false
@@ -45,6 +48,32 @@ struct PhoneAccessView: View {
                 }
 
                 Section {
+                    if cloud.running, let c = cloud.code {
+                        address(c)
+                        Label {
+                            Text(cloud.status + (cloud.lastRequest.map { "\n" + L("Последний запрос") + ": " + $0.formatted(date: .omitted, time: .standard) } ?? ""))
+                                .font(.footnote)
+                        } icon: {
+                            Image(systemName: cloud.failed ? "exclamationmark.icloud" : "checkmark.icloud").foregroundStyle(cloud.failed ? .orange : .green)
+                        }
+                        Toggle(L("Работать в фоне"), isOn: $background)
+                            .onChange(of: background) { _ in KeepAwake.shared.update() }
+                        Button(L("Новый код")) { cloud.newCode(relay: relay) }
+                        Button(L("Выключить облако"), role: .destructive) { cloud.stop() }
+                    } else {
+                        TextField(L("Ретранслятор"), text: $relay)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        Button { files.start(minutes: minutes, readOnly: readOnly, cloud: relay) } label: {
+                            Label(L("Открыть доступ через облако"), systemImage: "faceid")
+                        }
+                    }
+                } header: {
+                    Text(L("Через облако (без ПК)"))
+                } footer: {
+                    Text(L("Для Claude в облаке, когда компьютер выключен: телефон и сессия встречаются на ретрансляторе (по умолчанию ppng.io), всё зашифровано ключом из кода, ретранслятор видит только размеры. Код — это пароль от телефона: отправьте его только Claude. Он действует, пока открыт доступ к файлам (время выбирается выше), и тот же код подходит в следующий раз; «Новый код» отменяет старый. Для страниц, текста и касаний нужно ещё «Разрешить показ экрана» с «Управлением касаниями», для экрана — «Начать показ». В фоне LiteBro держит тихий звук, иначе iOS его заморозит; страницы в фоне могут не отвечать. В сети Claude должен быть разрешён адрес ретранслятора."))
+                }
+
+                Section {
                     if let u = screenURL, let until = screenUntil, until > Date() {
                         address(u)
                         ScreenStatus()
@@ -70,7 +99,7 @@ struct PhoneAccessView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("Готово")) { dismiss() } } }
             .onAppear {
-                if let t = ScreenShare.token, let ip = MiniHTTP.address() {
+                if let t = ScreenShare.token, let ip = MiniHTTP.address() ?? (cloud.running ? "127.0.0.1" : nil) {
                     screenURL = "http://\(ip):\(ScreenShare.port)/\(t)/"
                     screenUntil = ScreenShare.until
                 }
@@ -97,7 +126,8 @@ struct PhoneAccessView: View {
         LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: L("Показать экран телефона компьютеру")) { ok, _ in
             DispatchQueue.main.async {
                 guard ok else { return }
-                guard let ip = MiniHTTP.address() else { return screenError = L("Телефон не подключён к сети Wi-Fi.") }
+                // Through the cloud the screen is asked at 127.0.0.1: the mobile network is enough
+                guard let ip = MiniHTTP.address() ?? (cloud.running ? "127.0.0.1" : nil) else { return screenError = L("Телефон не подключён к сети Wi-Fi.") }
                 let t = ScreenShare.allow(minutes: minutes == 0 ? 24 * 60 : minutes)
                 ScreenShare.control = control
                 screenURL = "http://\(ip):\(ScreenShare.port)/\(t)/"

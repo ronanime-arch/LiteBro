@@ -46,3 +46,16 @@ jobs:
         if: always()
         shell: pwsh
         run: python .claude/skills/iphone/evals/selftest.py py
+
+  # The phone through the cloud (scripts/iphone-cloud.py): the bridge runs in cloud sessions, on Linux
+  cloud:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: python -m pip install --quiet pillow cryptography
+
+      - name: iphone-cloud.py with iphone.py through a made-up relay
+        run: python .claude/skills/iphone/evals/cloud_selftest.py

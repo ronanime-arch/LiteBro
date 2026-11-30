@@ -287,3 +287,17 @@
 "Скрывать окна про cookie" = "Hide cookie windows";
 "Открывать ссылки в приложениях" = "Open links in apps";
 "Ссылка на сайт, у которого на телефоне стоит своё приложение (PayPal, банк, маркетплейс), открывается в этом приложении, где вы уже вошли, — как в Safari. Только по нажатию на ссылку, не при вводе адреса." = "A link to a site whose app is on the phone (PayPal, a bank, a marketplace) opens in that app, where you are already signed in, as in Safari. Only when you tap a link, not when you type an address.";
+
+/* Through the cloud (CloudRelay.swift, PhoneAccessView.swift) */
+"Адрес ретранслятора должен начинаться с https://" = "The relay's address must start with https://";
+"Подключение к ретранслятору…" = "Connecting to the relay…";
+"На связи" = "Connected";
+"Ретранслятор не отвечает" = "The relay does not answer";
+"Последний запрос" = "Last request";
+"Работать в фоне" = "Keep running in the background";
+"Новый код" = "New code";
+"Выключить облако" = "Turn off the cloud";
+"Ретранслятор" = "Relay";
+"Открыть доступ через облако" = "Open access through the cloud";
+"Через облако (без ПК)" = "Through the cloud (no PC)";
+"Для Claude в облаке, когда компьютер выключен: телефон и сессия встречаются на ретрансляторе (по умолчанию ppng.io), всё зашифровано ключом из кода, ретранслятор видит только размеры. Код — это пароль от телефона: отправьте его только Claude. Он действует, пока открыт доступ к файлам (время выбирается выше), и тот же код подходит в следующий раз; «Новый код» отменяет старый. Для страниц, текста и касаний нужно ещё «Разрешить показ экрана» с «Управлением касаниями», для экрана — «Начать показ». В фоне LiteBro держит тихий звук, иначе iOS его заморозит; страницы в фоне могут не отвечать. В сети Claude должен быть разрешён адрес ретранслятора." = "For Claude in the cloud while the computer is off: the phone and the session meet at a relay (ppng.io by default), everything is encrypted with the code's key, and the relay sees only sizes. The code is the password to the phone: send it only to Claude. It works while the files access is open (the time is chosen above), and the same code works next time; “New code” cancels the old one. Pages, text and taps also need “Allow screen sharing” with “Touch control”, the screen needs “Start sharing”. In the background LiteBro plays silent sound, otherwise iOS freezes it; pages may not answer in the background. Claude's network must allow the relay's address.";

@@ -316,8 +316,12 @@
 "Пользователь, например ubuntu или root" = "User, e.g. ubuntu or root";
 "Сервер" = "Server";
 "1. Возьмите сервер Linux (Ubuntu) с адресом в интернете: бесплатно — Oracle Cloud Always Free, или недорогой VPS (Hetzner, DigitalOcean и другие, от 5 $ в месяц). Хватит 1 ГБ памяти, лучше 2." = "1. Get a Linux (Ubuntu) server with an internet address: free — Oracle Cloud Always Free, or a cheap VPS (Hetzner, DigitalOcean and others, from $5 a month). 1 GB of memory is enough, 2 is better.";
-"2. Впишите выше адрес и пользователя и нажмите «Подключить». Пароль или ключ даёт сайт, где взят сервер." = "2. Enter the address and the user above and tap “Connect”. The password or key comes from the site where you got the server.";
+"2. При создании сервера вставьте ключ телефона (выше). Затем впишите адрес и пользователя и нажмите «Подключить»." = "2. When you create the server, paste the phone's key (above). Then enter the address and the user and tap “Connect”.";
 "3. В терминале: меню «…» → «Установить Claude Code на сервер». Затем один раз войдите в Claude, как подскажет терминал." = "3. In the terminal: menu “…” → “Install Claude Code on the server”. Then sign in to Claude once, as the terminal tells you.";
 "4. Дальше кнопка «Claude» на главной сразу открывает Claude, в той же беседе, где вы остановились." = "4. From then on the “Claude” button on the start page opens Claude right away, in the same conversation where you left off.";
 "Как подготовить" = "How to set up";
 "Claude без компьютера" = "Claude without the computer";
+"Входить по ключу телефона" = "Sign in with the phone's key";
+"Показать ключ телефона" = "Show the phone's key";
+"Ключ телефона" = "The phone's key";
+"Вставьте его при создании сервера: у Oracle — «Add SSH keys» → «Paste public keys», у других — поле SSH key. Тогда пароль не нужен, вход — по Face ID. Сам секретный ключ не покидает телефон." = "Paste it when you create the server: at Oracle — “Add SSH keys” → “Paste public keys”, elsewhere — the SSH key field. Then no password is needed, sign-in is with Face ID. The secret key itself never leaves the phone.";

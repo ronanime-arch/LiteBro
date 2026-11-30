@@ -70,6 +70,7 @@ struct ClaudeButton: View {
         h.server = true
         h.claudeTile = true
         h.startCommand = SSHHost.claudeCommand
+        h.useKey = true
         return h
     }
 
@@ -86,6 +87,7 @@ private struct ClaudeSetup: View {
     @EnvironmentObject var browser: Browser
     @State var host: SSHHost
     @State private var port = "22"
+    @State private var keyLine: String?
 
     var body: some View {
         NavigationStack {
@@ -100,12 +102,27 @@ private struct ClaudeSetup: View {
                     TextField(L("Порт"), text: $port).keyboardType(.numberPad)
                     TextField(L("Пользователь, например ubuntu или root"), text: $host.user)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Toggle(L("Входить по ключу телефона"), isOn: $host.useKey)
                 } header: {
                     Text(L("Сервер"))
                 }
                 Section {
+                    if let k = keyLine {
+                        Text(verbatim: k).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
+                        Button { UIPasteboard.general.string = k } label: { Label(L("Копировать"), systemImage: "doc.on.doc") }
+                    } else {
+                        Button { SSHStore.shared.publicKeyLine { keyLine = $0 } } label: {
+                            Label(L("Показать ключ телефона"), systemImage: "key")
+                        }
+                    }
+                } header: {
+                    Text(L("Ключ телефона"))
+                } footer: {
+                    Text(L("Вставьте его при создании сервера: у Oracle — «Add SSH keys» → «Paste public keys», у других — поле SSH key. Тогда пароль не нужен, вход — по Face ID. Сам секретный ключ не покидает телефон."))
+                }
+                Section {
                     Text(L("1. Возьмите сервер Linux (Ubuntu) с адресом в интернете: бесплатно — Oracle Cloud Always Free, или недорогой VPS (Hetzner, DigitalOcean и другие, от 5 $ в месяц). Хватит 1 ГБ памяти, лучше 2."))
-                    Text(L("2. Впишите выше адрес и пользователя и нажмите «Подключить». Пароль или ключ даёт сайт, где взят сервер."))
+                    Text(L("2. При создании сервера вставьте ключ телефона (выше). Затем впишите адрес и пользователя и нажмите «Подключить»."))
                     Text(L("3. В терминале: меню «…» → «Установить Claude Code на сервер». Затем один раз войдите в Claude, как подскажет терминал."))
                     Text(L("4. Дальше кнопка «Claude» на главной сразу открывает Claude, в той же беседе, где вы остановились."))
                 } header: {

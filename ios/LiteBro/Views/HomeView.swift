@@ -50,6 +50,7 @@ struct HomeView: View {
                 }
 
                 HStack(spacing: 12) {
+                    ClaudeButton()
                     Button { browser.openTerminal() } label: {
                         Label(L("Терминал ПК"), systemImage: "terminal")
                             .padding(.horizontal, 16).padding(.vertical, 10)

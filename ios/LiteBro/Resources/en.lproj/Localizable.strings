@@ -301,3 +301,27 @@
 "Открыть доступ через облако" = "Open access through the cloud";
 "Через облако (без ПК)" = "Through the cloud (no PC)";
 "Для Claude в облаке, когда компьютер выключен: телефон и сессия встречаются на ретрансляторе (по умолчанию ppng.io), всё зашифровано ключом из кода, ретранслятор видит только размеры. Код — это пароль от телефона: отправьте его только Claude. Он действует, пока открыт доступ к файлам (время выбирается выше), и тот же код подходит в следующий раз; «Новый код» отменяет старый. Для страниц, текста и касаний нужно ещё «Разрешить показ экрана» с «Управлением касаниями», для экрана — «Начать показ». В фоне LiteBro держит тихий звук, иначе iOS его заморозит; страницы в фоне могут не отвечать. В сети Claude должен быть разрешён адрес ретранслятора." = "For Claude in the cloud while the computer is off: the phone and the session meet at a relay (ppng.io by default), everything is encrypted with the code's key, and the relay sees only sizes. The code is the password to the phone: send it only to Claude. It works while the files access is open (the time is chosen above), and the same code works next time; “New code” cancels the old one. Pages, text and taps also need “Allow screen sharing” with “Touch control”, the screen needs “Start sharing”. In the background LiteBro plays silent sound, otherwise iOS freezes it; pages may not answer in the background. Claude's network must allow the relay's address.";
+
+/* Claude without the computer (ClaudeServer.swift, TerminalViews.swift) */
+"Пароль" = "Password";
+"Сервер Linux или macOS" = "Linux or macOS server";
+"Команда при входе" = "Command at sign-in";
+"Кнопка «Claude» на главной" = "“Claude” button on the start page";
+"Команда при входе набирается сама после каждого подключения. Для Claude Code на сервере: запуск в tmux — сеанс не прерывается, когда телефон блокируется или пропадает сеть, следующий вход возвращает в него." = "The command at sign-in is typed by itself after every connection. For Claude Code on a server: it runs in tmux, so the session goes on when the phone locks or the network drops, and the next sign-in returns to it.";
+"Пароль пользователя на сервере. После входа: меню «…» → «Входить по ключу с Face ID», и пароль больше не нужен." = "The user's password on the server. After signing in: menu “…” → “Sign in with a key and Face ID”, and the password is no longer needed.";
+"Установить Claude Code на сервер" = "Install Claude Code on the server";
+"Добавить сервер" = "Add a server";
+"Claude Code работает на вашем сервере в интернете, поэтому компьютер может быть выключен. LiteBro входит на сервер по SSH и сам запускает Claude; сеанс живёт на сервере и после того, как телефон заблокирован." = "Claude Code runs on your own server on the internet, so the computer can be off. LiteBro signs in to the server over SSH and starts Claude by itself; the session lives on the server even after the phone locks.";
+"Адрес сервера, например 203.0.113.5" = "Server address, e.g. 203.0.113.5";
+"Пользователь, например ubuntu или root" = "User, e.g. ubuntu or root";
+"Сервер" = "Server";
+"1. Возьмите сервер Linux (Ubuntu) с адресом в интернете: бесплатно — Oracle Cloud Always Free, или недорогой VPS (Hetzner, DigitalOcean и другие, от 5 $ в месяц). Хватит 1 ГБ памяти, лучше 2." = "1. Get a Linux (Ubuntu) server with an internet address: free — Oracle Cloud Always Free, or a cheap VPS (Hetzner, DigitalOcean and others, from $5 a month). 1 GB of memory is enough, 2 is better.";
+"2. При создании сервера вставьте ключ телефона (выше). Затем впишите адрес и пользователя и нажмите «Подключить»." = "2. When you create the server, paste the phone's key (above). Then enter the address and the user and tap “Connect”.";
+"3. В терминале: меню «…» → «Установить Claude Code на сервер». Затем один раз войдите в Claude, как подскажет терминал." = "3. In the terminal: menu “…” → “Install Claude Code on the server”. Then sign in to Claude once, as the terminal tells you.";
+"4. Дальше кнопка «Claude» на главной сразу открывает Claude, в той же беседе, где вы остановились." = "4. From then on the “Claude” button on the start page opens Claude right away, in the same conversation where you left off.";
+"Как подготовить" = "How to set up";
+"Claude без компьютера" = "Claude without the computer";
+"Входить по ключу телефона" = "Sign in with the phone's key";
+"Показать ключ телефона" = "Show the phone's key";
+"Ключ телефона" = "The phone's key";
+"Вставьте его при создании сервера: у Oracle — «Add SSH keys» → «Paste public keys», у других — поле SSH key. Тогда пароль не нужен, вход — по Face ID. Сам секретный ключ не покидает телефон." = "Paste it when you create the server: at Oracle — “Add SSH keys” → “Paste public keys”, elsewhere — the SSH key field. Then no password is needed, sign-in is with Face ID. The secret key itself never leaves the phone.";

@@ -107,8 +107,22 @@ private struct HostEditor: View {
                 TextField(L("Адрес, например 192.168.1.5"), text: $host.host)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 TextField(L("Порт"), text: $port).keyboardType(.numberPad)
-                TextField(L("Пользователь Windows"), text: $host.user)
+                TextField(host.server ? L("Пользователь") : L("Пользователь Windows"), text: $host.user)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Section {
+                    Toggle(L("Сервер Linux или macOS"), isOn: $host.server)
+                    TextField(L("Команда при входе"), text: Binding(get: { host.startCommand ?? "" },
+                                                                   set: { host.startCommand = $0.isEmpty ? nil : $0 }),
+                              axis: .vertical)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Toggle(L("Кнопка «Claude» на главной"), isOn: $host.claudeTile)
+                        .onChange(of: host.claudeTile) { on in
+                            if on && (host.startCommand ?? "").isEmpty && host.server { host.startCommand = SSHHost.claudeCommand }
+                        }
+                } footer: {
+                    Text(L("Команда при входе набирается сама после каждого подключения. Для Claude Code на сервере: запуск в tmux — сеанс не прерывается, когда телефон блокируется или пропадает сеть, следующий вход возвращает в него."))
+                }
                 if let fp = host.fingerprint {
                     Section {
                         Text(verbatim: fp).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -200,8 +214,12 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
         }
         c.onOpen = { [weak self] in
             DispatchQueue.main.async {
-                self?.state = .open
-                _ = self?.view.becomeFirstResponder()
+                guard let self else { return }
+                self.state = .open
+                _ = self.view.becomeFirstResponder()
+                if let cmd = self.host.startCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+                    self.send(cmd + "\r")
+                }
             }
         }
         c.onNewHostKey = { [weak self] fp in
@@ -241,6 +259,13 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
         let finish: (String?) -> Void = { [weak self] line in
             guard let self else { return }
             guard let line else { return self.note = nil }
+            if self.host.server {
+                // Linux and macOS: the user's own list, as OpenSSH reads it
+                let sh = "umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && (grep -qxF '\(line)' ~/.ssh/authorized_keys || echo '\(line)' >> ~/.ssh/authorized_keys) && echo litebro-key-ok"
+                return c.exec(sh) { out in
+                    DispatchQueue.main.async { self.keyInstalled(out?.contains("litebro-key-ok") == true) }
+                }
+            }
             let script = """
             $k = '\(line)'
             $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -251,21 +276,23 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
             """
             let encoded = Data(script.utf16.flatMap { [UInt8($0 & 0xff), UInt8($0 >> 8)] }).base64EncodedString()
             c.exec("powershell -NoProfile -NonInteractive -EncodedCommand " + encoded) { out in
-                DispatchQueue.main.async {
-                    if out?.contains("litebro-key-ok") == true {
-                        self.host.useKey = true
-                        store.upsert(self.host)
-                        self.note = L("Готово: дальше вход по ключу с Face ID. Сохранённый пароль можно удалить в настройках компьютера.")
-                    } else {
-                        self.note = L("Не удалось добавить ключ на компьютер.")
-                    }
-                }
+                DispatchQueue.main.async { self.keyInstalled(out?.contains("litebro-key-ok") == true) }
             }
         }
         if store.hasKey {
             store.key { k in finish(k.map { SSHStore.publicLine($0) }) }
         } else {
             finish(SSHStore.publicLine(store.makeKey()))
+        }
+    }
+
+    private func keyInstalled(_ ok: Bool) {
+        if ok {
+            host.useKey = true
+            SSHStore.shared.upsert(host)
+            note = L("Готово: дальше вход по ключу с Face ID. Сохранённый пароль можно удалить в настройках компьютера.")
+        } else {
+            note = L("Не удалось добавить ключ на компьютер.")
         }
     }
 
@@ -323,7 +350,7 @@ struct TerminalScreen: View {
                 case .asking:
                     Form {
                         Section {
-                            SecureField(L("Пароль Windows"), text: $password)
+                            SecureField(session.host.server ? L("Пароль") : L("Пароль Windows"), text: $password)
                                 .textContentType(.password)
                                 .onSubmit(go)
                             Toggle(L("Сохранить пароль (Face ID)"), isOn: $save)
@@ -331,7 +358,8 @@ struct TerminalScreen: View {
                         } header: {
                             Text(verbatim: session.host.user + "@" + session.host.host)
                         } footer: {
-                            Text(L("Пароль от учётной записи Windows, не ПИН-код. Если вы входите в Windows через учётную запись Microsoft, это её пароль."))
+                            Text(session.host.server ? L("Пароль пользователя на сервере. После входа: меню «…» → «Входить по ключу с Face ID», и пароль больше не нужен.")
+                                 : L("Пароль от учётной записи Windows, не ПИН-код. Если вы входите в Windows через учётную запись Microsoft, это её пароль."))
                         }
                     }
                 case .connecting, .idle:
@@ -357,6 +385,11 @@ struct TerminalScreen: View {
                 Menu {
                     if session.state == .open {
                         Button { session.send("claude\r") } label: { Label(L("Запустить Claude Code"), systemImage: "sparkles") }
+                        if session.host.server {
+                            Button { session.send(ClaudeServer.setupLine) } label: {
+                                Label(L("Установить Claude Code на сервер"), systemImage: "arrow.down.circle")
+                            }
+                        }
                         if !session.host.useKey {
                             Button { session.installKey() } label: { Label(L("Входить по ключу с Face ID"), systemImage: "key") }
                         }

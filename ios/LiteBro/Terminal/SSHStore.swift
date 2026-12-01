@@ -12,6 +12,43 @@ struct SSHHost: Identifiable, Codable, Equatable, Hashable {
     var fingerprint: String?
     /// Signs in with this iPhone's key (behind Face ID) instead of the password
     var useKey = false
+    /// A Linux or macOS server, not Windows: its key list and the words on the screens differ
+    var server = false
+    /// Typed into the shell once it is open, e.g. Claude Code in tmux (the same session again next time)
+    var startCommand: String?
+    /// A «Claude» button on the start page opens this host's terminal
+    var claudeTile = false
+
+    /// Claude Code in a tmux session that outlives the connection: a lost network or a locked phone does
+    /// not stop it, the next sign-in comes back to it
+    static let claudeCommand = "if command -v tmux >/dev/null && command -v claude >/dev/null; then mkdir -p ~/work && cd ~/work && tmux new -A -s claude 'claude; exec bash -l'; else echo 'LiteBro: no Claude Code here yet: menu ... -> Install Claude Code'; fi"
+
+    init(name: String, host: String, port: Int = 22, user: String, fingerprint: String? = nil) {
+        self.name = name
+        self.host = host
+        self.port = port
+        self.user = user
+        self.fingerprint = fingerprint
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, host, port, user, fingerprint, useKey, server, startCommand, claudeTile
+    }
+
+    // Hosts saved by older builds have no newer fields
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        host = try c.decode(String.self, forKey: .host)
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
+        user = try c.decode(String.self, forKey: .user)
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
+        useKey = try c.decodeIfPresent(Bool.self, forKey: .useKey) ?? false
+        server = try c.decodeIfPresent(Bool.self, forKey: .server) ?? false
+        startCommand = try c.decodeIfPresent(String.self, forKey: .startCommand)
+        claudeTile = try c.decodeIfPresent(Bool.self, forKey: .claudeTile) ?? false
+    }
 }
 
 final class SSHStore: ObservableObject {

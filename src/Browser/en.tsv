@@ -952,22 +952,16 @@ Claude Code: команда не сработала, выполните её в�
 Claude Code не найден.	Claude Code was not found.
 Загрузки	Downloads
 Загрузки (Ctrl+J)	Downloads (Ctrl+J)
-Загрузки (Ctrl+J) и обновления	Downloads (Ctrl+J) and updates
 Загрузки завершены. Список загрузок (Ctrl+J)	Downloads finished. Downloads list (Ctrl+J)
 ГБ	GB
 Сохранить файл	Save file
-Установить LiteBro	Install LiteBro
-Папка для загрузок	Downloads folder
 Ещё загружаются файлы:	Files are still downloading:
 . Если закрыть окно, загрузка прервётся. Закрыть?	. Closing the window stops the downloads. Close it?
-Изменить папку…	Change folder…
-Открыть папку	Open folder
 Спрашивать, куда сохранять каждый файл	Ask where to save each file
-Перед загрузкой открывается окно «Сохранить как»: можно выбрать папку и имя файла. Выключено — файлы сразу сохраняются в папку ниже. Пока файлы загружаются, на панели видна кнопка с крутящимся кружком, даже если окно загрузок закрыто; клик по ней или Ctrl+J открывает список загрузок.	A “Save as” window opens before a download: pick the folder and the file name. Off, files go straight to the folder below. While files download, a button with a spinning ring is on the toolbar, even with the downloads window closed; a click on it or Ctrl+J opens the downloads list.
+Перед загрузкой открывается окно «Сохранить как»: можно выбрать папку и имя файла. Выключено — файлы сразу сохраняются в папку «Загрузки». Пока файлы загружаются, на панели видна кнопка с крутящимся кружком, даже если окно загрузок закрыто; клик по ней или Ctrl+J открывает список загрузок.	A “Save as” window opens before a download: pick the folder and the file name. Off, files go straight to the Downloads folder. While files download, a button with a spinning ring is on the toolbar, even with the downloads window closed; a click on it or Ctrl+J opens the downloads list.
 Кнопка загрузок и обновлений всегда на панели	Downloads and updates button always on the toolbar
-Выключено — кнопка появляется сама, пока загружаются файлы (крутящийся кружок) или когда вышла новая версия (зелёная). Включено — видна всегда; без загрузок и обновлений она серая, клик — список загрузок или проверка обновлений.	Off, the button shows up by itself while files download (a spinning ring) or when a new version is out (green). On, it is always there; with no downloads or updates it is grey, and a click opens the downloads list or checks for updates.
+Выключено — кнопка появляется сама, пока загружаются файлы (крутящийся кружок) или когда вышла новая версия (зелёная). Включено — видна всегда, без загрузок и обновлений серая.	Off, the button shows up by itself while files download (a spinning ring) or when a new version is out (green). On, it is always there, grey with no downloads or updates.
 Загрузки: ход, открыть файл, показать в папке (и кнопка с крутящимся кружком на панели, пока файлы загружаются)	Downloads: progress, open a file, show it in its folder (and the button with a spinning ring on the toolbar while files download)
 # --- Загрузки ---	# --- Downloads ---
 # Спрашивать, куда сохранять каждый файл (окно «Сохранить как»)	# Ask where to save each file (a “Save as” window)
-# Папка для файлов без вопроса; пусто — папка «Загрузки» Windows	# Folder for files saved without asking; empty: the Windows Downloads folder
 # Кнопка загрузок и обновлений всегда на панели; выключено — только пока идёт загрузка или вышло обновление	# Downloads and updates button always on the toolbar; off: only while a file downloads or an update is out

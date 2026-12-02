@@ -335,50 +335,15 @@ sealed partial class BrowserForm : Form
             tip = Updates.Busy ? Updates.State
                 : L.T("Доступна новая версия LiteBro ") + r.Version + L.T(". Установить (LiteBro и программы проектов закроются)");
         if (files) tip = Downloads.Summary() + (tip.Length > 0 ? "\n\n" + tip : "");
-        if (tip.Length == 0) tip = L.T("Загрузки (Ctrl+J) и обновления");
+        if (tip.Length == 0) tip = L.T("Загрузки (Ctrl+J)");
         if (tip.Length > 0 && tips.GetToolTip(update) != tip) Tip(update, tip);
     }
 
-    /// <summary>The shared button: the downloads list, the update, or a menu with both.</summary>
+    /// <summary>The shared button: the downloads list while files come (or with nothing new), else the update.</summary>
     void ClickUpdate()
     {
-        bool files = Downloads.Shown;
-        if (Updates.Busy)
-        {
-            OpenDownloads();
-            return;
-        }
-        if (Updates.Available is not { } r)
-        {
-            if (files)
-            {
-                OpenDownloads();
-                return;
-            }
-            // Kept on the toolbar with nothing new: the list, or a look for a new version
-            var idle = NewMenu();
-            idle.Items.Add(new ToolStripMenuItem(L.T("Загрузки (Ctrl+J)"), null, (_, _) => OpenDownloads()));
-            idle.Items.Add(new ToolStripMenuItem(L.T("Проверить обновления"), null, (_, _) => CheckUpdates()));
-            idle.Show(update, new Point(0, update.Height));
-            return;
-        }
-        if (!files)
-        {
-            _ = App.Current.InstallUpdateAsync(this);
-            return;
-        }
-        var menu = NewMenu();
-        menu.Items.Add(new ToolStripMenuItem(L.T("Загрузки (Ctrl+J)"), null, (_, _) => OpenDownloads()));
-        menu.Items.Add(new ToolStripMenuItem(L.T("Установить LiteBro ") + r.Version, null, (_, _) => _ = App.Current.InstallUpdateAsync(this)));
-        menu.Show(update, new Point(0, update.Height));
-    }
-
-    /// <summary>«Проверить обновления» on the button: a new version turns it green, else the answer in a window.</summary>
-    async void CheckUpdates()
-    {
-        await Updates.CheckAsync(manual: true);
-        if (Updates.Available == null && !IsDisposed && Updates.State.Length > 0)
-            MessageBox.Show(this, Updates.State, "LiteBro", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (Updates.Available != null && !Updates.Busy && Downloads.Running == 0) _ = App.Current.InstallUpdateAsync(this);
+        else OpenDownloads();
     }
 
     /// <summary>The engine's list of downloads (progress, open, show in folder), at the top right of the page in front.</summary>
@@ -2919,7 +2884,6 @@ sealed partial class BrowserForm : Form
                     ["tabMute"] = App.Current.S.TabMute,
                     ["askDownload"] = App.Current.S.AskDownload,
                     ["showDownloads"] = App.Current.S.ShowDownloads,
-                    ["downloadDir"] = Downloads.Folder,
                     ["externalToMain"] = App.Current.S.ExternalToMain,
                     ["freezeTabs"] = App.Current.S.FreezeTabs,
                     ["suspendAfter"] = App.Current.S.SuspendAfter,
@@ -2935,20 +2899,6 @@ sealed partial class BrowserForm : Form
                     ["claudeBusy"] = ClaudeConnect.Busy,
                 },
             }));
-    }
-
-    /// <summary>«Изменить папку» on /dev: where downloads go without asking, and where the window starts.</summary>
-    void PickDownloadFolder()
-    {
-        using var dialog = new FolderBrowserDialog
-        {
-            Description = L.T("Папка для загрузок"),
-            SelectedPath = Downloads.Folder,
-            ShowNewFolderButton = true,
-        };
-        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.SelectedPath.Length == 0) return;
-        App.Current.S.Change(s => s.DownloadFolder = dialog.SelectedPath);
-        App.Current.ApplyDev();
     }
 
     /// <summary>The journal entries the /net page shows, into a file the user picks.</summary>
@@ -3562,7 +3512,6 @@ sealed partial class BrowserForm : Form
         ["mockSave"] = new[] { "net" }, ["mockOn"] = new[] { "net" }, ["mockDelete"] = new[] { "net" },
         ["dev"] = new[] { "dev" }, ["lang"] = new[] { "dev" }, ["devReset"] = new[] { "dev" }, ["settingsReset"] = new[] { "dev" },
         ["storage"] = new[] { "storage" }, ["permsOpen"] = new[] { "dev" }, ["setting"] = new[] { "dev" }, ["adBlockOpen"] = new[] { "dev" }, ["scriptsOpen"] = new[] { "dev" },
-        ["downloadFolder"] = new[] { "dev" }, ["downloadsOpen"] = new[] { "dev" },
         ["updateCheck"] = new[] { "dev" }, ["updateInstall"] = new[] { "dev" }, ["claudeConnect"] = new[] { "dev" },
         ["termStart"] = new[] { "term" }, ["termIn"] = new[] { "term" }, ["termSize"] = new[] { "term" },
         ["openLink"] = new[] { "term", "console" },
@@ -3710,18 +3659,6 @@ sealed partial class BrowserForm : Form
                 break;
             case "adBlockOpen" when Dev.Is(e.Source):
                 OpenAdBlockSettings(tab);
-                break;
-            case "downloadFolder" when Dev.Is(e.Source):
-                BeginInvoke(new Action(PickDownloadFolder));
-                break;
-            case "downloadsOpen" when Dev.Is(e.Source):
-                try
-                {
-                    var dir = Downloads.Folder;
-                    Directory.CreateDirectory(dir);
-                    System.Diagnostics.Process.Start("explorer.exe", "\"" + dir + "\"");
-                }
-                catch (Exception) { }
                 break;
             case "scriptsOpen" when Dev.Is(e.Source):
                 try

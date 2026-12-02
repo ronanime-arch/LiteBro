@@ -10,7 +10,7 @@ using Microsoft.Web.WebView2.Core;
 namespace LiteBro;
 
 /// <summary>
-/// Files the pages download this session: where each one goes (asked, or the chosen folder), and how far they are,
+/// Files the pages download this session: where each one goes (asked, or the engine's Downloads folder), and how far they are,
 /// for the toolbar's button that the update shares (BrowserForm.ShowUpdate). The list itself is the engine's
 /// download dialog (Ctrl+J): it keeps the profile's history, opens files and shows them in their folder.
 /// </summary>
@@ -88,13 +88,11 @@ static class Downloads
         : bytes >= 1 << 20 ? (bytes / (double)(1 << 20)).ToString("0.0", CultureInfo.CurrentCulture) + L.T(" МБ")
         : (bytes / 1024).ToString(CultureInfo.InvariantCulture) + L.T(" КБ");
 
-    /// <summary>Where files go without asking: the chosen folder, else Windows' Downloads folder.</summary>
-    public static string Folder
+    /// <summary>Where the window first opens: Windows' Downloads folder.</summary>
+    static string Folder
     {
         get
         {
-            var dir = App.Current.S.DownloadFolder;
-            if (dir.Length > 0 && Directory.Exists(dir)) return dir;
             try
             {
                 if (SHGetKnownFolderPath(new Guid("374DE290-123F-4565-9164-39C4925E467B"), 0, IntPtr.Zero, out var p) == 0)
@@ -113,7 +111,7 @@ static class Downloads
 
     /// <summary>
     /// A page starts a download: with «Спрашивать, куда сохранять» on, a "save as" window picks the folder and name
-    /// (cancel — no download); off, the file goes to the chosen folder under a free name. Then it is followed.
+    /// (cancel — no download); off, the engine's own path in Downloads. Then it is followed.
     /// </summary>
     public static void Starting(BrowserForm owner, CoreWebView2 core, CoreWebView2DownloadStartingEventArgs e)
     {
@@ -171,9 +169,7 @@ static class Downloads
             if (!string.IsNullOrEmpty(n)) name = n;
         }
         catch (ArgumentException) { }
-        var s = App.Current.S;
-        if (!s.AskDownload)
-            return s.DownloadFolder.Length > 0 && Directory.Exists(s.DownloadFolder) ? Free(Path.Combine(s.DownloadFolder, name)) : suggested;
+        if (!App.Current.S.AskDownload) return suggested;
         string ext = "";
         try { ext = Path.GetExtension(name); }
         catch (ArgumentException) { }
@@ -192,21 +188,6 @@ static class Downloads
         if (owner.IsDisposed || dialog.ShowDialog(owner) != DialogResult.OK) return null;
         lastDir = Path.GetDirectoryName(dialog.FileName);
         return dialog.FileName;
-    }
-
-    /// <summary>The path, or «name (2).ext» and on when a file is there already.</summary>
-    static string Free(string path)
-    {
-        if (!File.Exists(path)) return path;
-        var dir = Path.GetDirectoryName(path) ?? "";
-        var stem = Path.GetFileNameWithoutExtension(path);
-        var ext = Path.GetExtension(path);
-        for (int n = 2; n < 1000; n++)
-        {
-            var p = Path.Combine(dir, stem + " (" + n.ToString(CultureInfo.InvariantCulture) + ")" + ext);
-            if (!File.Exists(p)) return p;
-        }
-        return path;
     }
 
     static void Track(BrowserForm owner, CoreWebView2 core, CoreWebView2DownloadOperation op, string path)

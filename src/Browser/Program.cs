@@ -132,6 +132,9 @@ sealed class App : ApplicationContext
         // A file started, moved on or came: the button the update shares
         Downloads.Changed += () => { foreach (var form in forms.ToList()) form.ShowUpdate(); };
         Updates.Start();
+        // Dangerous sites: the kept lists now, fresh ones in a minute; the developer pages show the state
+        SafeSites.Changed += ApplyNet;
+        SafeSites.Start();
         // A script saved or deleted: every WebView gets the new loader for its next page
         UserScripts.Changed += () => ui.Post(_ => { foreach (var form in forms.ToList()) form.ApplyUserScripts(); }, null);
         SingleInstance.Listen(message =>
@@ -605,6 +608,11 @@ sealed class App : ApplicationContext
                 AdBlock.Changed();
                 break;
             case "trustLocalCerts": S.Change(s => s.TrustLocalCerts = on); break;
+            case "safeSites":
+                S.Change(s => s.SafeSites = on);
+                SafeSites.Switched();
+                break;
+            case "blockPopups": S.Change(s => s.BlockPopups = on); break;
             case "claude": S.Change(s => s.Claude = on); break;
             case "userScripts":
                 S.Change(s => s.UserScripts = on);

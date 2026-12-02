@@ -78,6 +78,7 @@ dialog div { display: flex; justify-content: flex-end; gap: 8px; }
   </div>
   <h2>Защита</h2>
   <section id="protect"></section>
+  <div class="row"><span class="muted" id="safeSitesState"></span></div>
   <div class="row">
     <button id="adBlockOpen">Настройки uBlock Origin Lite</button>
     <span class="muted" id="adBlockNote">Списки фильтров и режим фильтрации. Сайт без блокировки — пункт «Не блокировать (uBlock)» в меню «Инструменты» (гаечный ключ). Это настройки общего профиля, у проектов с отдельным профилем свои.</span>
@@ -197,7 +198,7 @@ const ICONS = {
   reset: "\uE75C", country: "\uE774", emulation: "\uE90F", snapshot: "\uE722", storage: "\uEDA2", json: { text: "{ }" },
   mocks: "\uE8A5", split: "\uE89A", perms: "\uE8D7", unblock: "\uE733",
   shell: { svg: POWERSHELL, cls: "shell" }, localonly: { svg: SHIELD, cls: "net" }, netlog: "\uE8FD", phone: "\uE8EA", console: { text: ">_", cls: "console" },
-  claude: { text: "AI" }, userScripts: { text: "JS" }, cdp: "\uE943", tabMute: "\uE767", adBlock: "\uE733", strictTracking: "\uEA18", trustLocalCerts: "\uE72E", externalToMain: "\uE8A7", freezeTabs: "\uE769", gpu: "\uE7F4",
+  claude: { text: "AI" }, userScripts: { text: "JS" }, cdp: "\uE943", tabMute: "\uE767", adBlock: "\uE733", safeSites: "\uE83D", blockPopups: "\uE737", strictTracking: "\uEA18", trustLocalCerts: "\uE72E", externalToMain: "\uE8A7", freezeTabs: "\uE769", gpu: "\uE7F4",
   autoUpdate: "\uE896", askDownload: "\uE896", showDownloads: "\uE896",
 };
 function icon(id) {
@@ -287,6 +288,8 @@ $("lang").addEventListener("change", async () => {
 
 // Settings kept in settings.ini, keys as in App.SetSetting
 const SETTINGS = [
+  ["protect", "safeSites", "Защита от опасных сайтов", "Фишинг, вирусы и мошенничество: такой сайт не открывается, вместо него красная страница с объяснением, а окно, которое такой сайт открыл сам, закрывается. Открытые списки (URLhaus, Phishing Filter, Phishing Army, uBlock Badware) скачиваются раз в сутки и проверяются на этом компьютере: адреса никуда не отправляются. В памяти около 2–3 МБ. Работает и без uBlock Origin Lite."],
+  ["protect", "blockPopups", "Блокировать всплывающие окна без клика", "Окно или вкладка, которые сайт открывает сам, без вашего клика, не открываются: на панели на несколько секунд появляется красный щит, по клику на него окно можно открыть. Окна входа через Google и другие сайты открываются по клику, их это не трогает."],
   ["protect", "adBlock", "Блокировка рекламы (uBlock Origin Lite)", "Блокировщик рекламы, трекеров и вредоносных сайтов. При первом включении скачивается с GitHub (около 12 МБ, один раз). Фильтры применяет сам движок, поэтому памяти и процессора он почти не тратит. Если сайт из-за него работает неправильно, добавьте сайт в исключения в настройках uBlock Origin Lite или выключите блокировку здесь."],
   ["protect", "strictTracking", "Строгая защита от трекеров", "Как «Строгая» в Edge: блокируется больше счётчиков, рекламы и сторонних cookies. Изредка ломается вход через другой сайт или встроенное видео; тогда выключите. Выключено — «Сбалансированная», как в Edge по умолчанию."],
   ["protect", "trustLocalCerts", "Доверять сертификатам localhost", "Локальный сервер на https со своим сертификатом (vite --https, dotnet dev-certs) открывается без предупреждения. Только localhost, *.localhost, 127.x и ::1. Выключение действует после перезапуска браузера для уже открытых адресов."],
@@ -399,6 +402,7 @@ window.chrome.webview.addEventListener("message", e => {
   $("cdpUrl").textContent = set.cdp ? "http://127.0.0.1:" + set.debugPort : "";
   $("cdpRow").classList.toggle("off", !set.cdp);
   $("adBlockOpen").disabled = !set.adBlock;
+  $("safeSitesState").textContent = set.safeSites ? set.safeSitesState || "" : "";
   // Downloading, waiting for local-only mode to be off, a failure: said instead of the button's note
   const state = set.adBlock ? set.adBlockState || "" : "";
   $("adBlockState").textContent = state;

@@ -966,3 +966,43 @@ Claude Code не найден.	Claude Code was not found.
 # Спрашивать, куда сохранять каждый файл (окно «Сохранить как»)	# Ask where to save each file (a “Save as” window)
 # Кнопка загрузок и обновлений всегда на панели; выключено — только пока идёт загрузка или вышло обновление	# Downloads and updates button always on the toolbar; off: only while a file downloads or an update is out
 Установить обновление	Install update
+Скачиваю списки опасных сайтов…	Downloading the lists of dangerous sites…
+Списки скачаются, когда выключите «только localhost».	The lists will download once “localhost only” is off.
+Списки не скачались:	The lists did not download:
+В списках	The lists hold
+опасных адресов	dangerous addresses
+, обновлены	, updated
+. Последнее обновление не удалось:	. The last update failed:
+Фишинг: поддельный сайт, который выманивает пароли, коды из SMS и данные банковских карт.	Phishing: a fake site that lures out passwords, SMS codes and bank card details.
+Сайт раздаёт вирусы и другие вредоносные программы.	The site spreads viruses and other malware.
+Мошеннический сайт: поддельные загрузки и «выигрыши», ложные предупреждения о вирусах, обман ради денег или данных.	A scam site: fake downloads and “prizes”, false virus alerts, tricks for money or data.
+Сайт в списке опасных у блокировщика uBlock Origin Lite: реклама, которая ведёт на мошенничество, вирусы или фишинг.	The site is on the dangerous list of uBlock Origin Lite: ads that lead to scams, malware or phishing.
+фишинг	phishing
+вирусы	malware
+мошенничество	scam
+опасный сайт	dangerous site
+# Опасные сайты: фишинг, вирусы и мошенничество из открытых списков останавливаются красным предупреждением	# Dangerous sites: phishing, malware and scams from open lists are stopped with a red warning
+# Не открывать окна, которые сайт открывает сам, без клика	# Do not open windows a site opens by itself, without a click
+LiteBro заблокировал опасный сайт или всплывающее окно. Клик — список	LiteBro blocked a dangerous site or a popup. Click for the list
+Заблокирован опасный сайт:	Dangerous site blocked:
+Заблокировано всплывающее окно:	Popup blocked:
+LiteBro заблокировал:	LiteBro blocked:
+Опасный сайт	Dangerous site
+) — показать предупреждение	) — show the warning
+Окно без клика	Popup without a click
+— открыть	— open
+Убрать щит	Hide the shield
+Точно открыть? Откроется страница uBlock, там нажмите «Продолжить».	Open it anyway? The uBlock page opens, press “Proceed” there.
+Точно открыть? Нажмите ещё раз. Разрешение действует до закрытия LiteBro.	Really open? Click again. It stays allowed until LiteBro closes.
+LiteBro не стал открывать	LiteBro did not open
+Не вводите там пароли, коды из SMS и данные карт и ничего оттуда не скачивайте.	Do not enter passwords, SMS codes or card details there and do not download anything from it.
+Такие вкладки часто открывает реклама на сайтах с кряками, торрентами и бесплатными фильмами, даже если вы ничего не нажимали.	Such tabs are often opened by ads on crack, torrent and free movie sites, even when you clicked nothing.
+Подробнее	Details
+Источник: список	Source: the list
+Полный адрес:	Full address:
+Назад, в безопасность	Back to safety
+Всё равно открыть (небезопасно)	Open anyway (unsafe)
+Защита от опасных сайтов	Protection from dangerous sites
+Фишинг, вирусы и мошенничество: такой сайт не открывается, вместо него красная страница с объяснением, а окно, которое такой сайт открыл сам, закрывается. Открытые списки (URLhaus, Phishing Filter, Phishing Army, uBlock Badware) скачиваются раз в сутки и проверяются на этом компьютере: адреса никуда не отправляются. В памяти около 2–3 МБ. Работает и без uBlock Origin Lite.	Phishing, malware and scams: such a site does not open, a red page explains why instead, and a window opened onto one by a site is closed. Open lists (URLhaus, Phishing Filter, Phishing Army, uBlock Badware) are downloaded once a day and checked on this computer: no address is sent anywhere. About 2–3 MB of memory. Works without uBlock Origin Lite too.
+Блокировать всплывающие окна без клика	Block popups without a click
+Окно или вкладка, которые сайт открывает сам, без вашего клика, не открываются: на панели на несколько секунд появляется красный щит, по клику на него окно можно открыть. Окна входа через Google и другие сайты открываются по клику, их это не трогает.	A window or tab a site opens by itself, without your click, does not open: a red shield shows on the toolbar for a while, and a click on it can open the window. Sign-in windows of Google and other sites open on a click and are not affected.

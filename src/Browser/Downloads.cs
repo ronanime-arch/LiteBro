@@ -30,9 +30,6 @@ static class Downloads
     // Tabs closed while their file still comes: the WebView waits hidden, closing it could end the download
     static readonly List<(CoreWebView2Controller C, BrowserForm Owner)> held = new();
     static readonly Timer tick = new() { Interval = 500 };
-    static DateTime lastDone = DateTime.MinValue;
-    // How long the button stays after the last file came, for a click to the list
-    static readonly TimeSpan Linger = TimeSpan.FromSeconds(30);
     static string? lastDir;
     // One "save as" window at a time: a page that starts three downloads gets three questions in a row
     static readonly Queue<Action> asks = new();
@@ -44,15 +41,15 @@ static class Downloads
     static Downloads() => tick.Tick += (_, _) =>
     {
         foreach (var item in items.Where(i => i.Running)) Read(item);
-        if (!items.Any(i => i.Running) && DateTime.UtcNow - lastDone > Linger) tick.Stop();
+        if (!items.Any(i => i.Running)) tick.Stop();
         Changed?.Invoke();
     };
 
     /// <summary>Files downloading now.</summary>
     public static int Running => items.Count(i => i.Running);
 
-    /// <summary>The button is seen: a file comes, or came a moment ago.</summary>
-    public static bool Shown => Running > 0 || DateTime.UtcNow - lastDone < Linger && items.Count > 0;
+    /// <summary>The button is seen for the downloads: only while a file comes.</summary>
+    public static bool Shown => Running > 0;
 
     /// <summary>Files downloading through the WebViews of a window.</summary>
     public static int RunningIn(BrowserForm form) => items.Count(i => i.Running && i.Owner == form);
@@ -202,7 +199,6 @@ static class Downloads
         {
             Read(item);
             if (item.Running) return;
-            lastDone = DateTime.UtcNow;
             foreach (var h in held.ToList())
             {
                 bool busy;

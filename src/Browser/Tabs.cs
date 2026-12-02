@@ -34,6 +34,14 @@ sealed class Tab
     public string? LastLink;
     /// <summary>The address that did not answer, while this program's page about it is shown.</summary>
     public string? FailedUrl;
+    /// <summary>The dangerous address (SafeSites) while this program's red warning about it is shown.</summary>
+    public string? DangerUrl;
+    /// <summary>uBlock Origin Lite's own block page behind the warning, when uBOL stopped the address; null for SafeSites.</summary>
+    public string? DangerStrict;
+    /// <summary>uBlock's block page that «Всё равно открыть» lets through once.</summary>
+    public string? AllowStrict;
+    /// <summary>When a site opened this tab as a new window: a dangerous page in it soon after is closed, not warned about.</summary>
+    public DateTime? OpenedBySite;
     /// <summary>When the tab left the front; null while it is the tab in front.</summary>
     public DateTime? InactiveSince;
     /// <summary>The shell of a terminal tab, while it runs.</summary>

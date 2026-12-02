@@ -55,6 +55,20 @@ sealed partial class BrowserForm : Form
     readonly ToolTip tips = new();
     readonly TableLayoutPanel bar;
     readonly ToolButton back, forward, reload, reset, home, country, star, emulate;
+    // The red shield: dangerous pages and windows LiteBro stopped (SafeSites.cs, BlockPopups), for a while after the last one
+    readonly ToolButton shield;
+    const string GlyphShield = "\uE83D";
+    static readonly Color DangerRed = Color.FromArgb(0xe5, 0x39, 0x35);
+    readonly ToolTip shieldTip = new() { IsBalloon = false };
+    readonly Timer shieldTimer = new() { Interval = 30_000 };
+    sealed class Blocked
+    {
+        public string Url = "", Profile = "";
+        public SafeSites.Kind Kind;
+        public bool Dangerous;
+        public Tab? From;
+    }
+    readonly List<Blocked> blocked = new();
     // The new version and the downloads share one button: green for the update, a spinning ring while files come
     readonly ActivityButton update;
     const string GlyphUpdate = "\uE896";
@@ -123,6 +137,8 @@ sealed partial class BrowserForm : Form
         star = MakeButton(GlyphStar, ShowFavoriteMenu);
         emulate = MakeButton(GlyphTools, ShowToolsMenu);
         emulate.Visible = false;
+        shield = MakeButton(GlyphShield, ShowBlockedMenu);
+        shield.Visible = false;
         update = new ActivityButton();
         StyleButton(update, GlyphUpdate, ClickUpdate);
         update.Visible = false;
@@ -132,14 +148,14 @@ sealed partial class BrowserForm : Form
         {
             Dock = DockStyle.Top,
             AutoSize = true,
-            ColumnCount = 11,
+            ColumnCount = 12,
             RowCount = 1,
             Padding = new Padding(4, 3, 0, 3),
         };
         for (int i = 0; i < 5; i++) bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int i = 0; i < 5; i++) bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var cells = new Control[] { back, forward, reload, reset, home, address, emulate, star, country, update, ram };
+        for (int i = 0; i < 6; i++) bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var cells = new Control[] { back, forward, reload, reset, home, address, emulate, star, country, shield, update, ram };
         bar.Controls.AddRange(cells);
         // Fixed cells: a hidden button (reset, emulate, star, country) leaves its column empty instead of shifting the rest along
         for (int i = 0; i < cells.Length; i++) bar.SetCellPosition(cells[i], new TableLayoutPanelCellPosition(i, 0));
@@ -181,6 +197,11 @@ sealed partial class BrowserForm : Form
         freezeTimer.Tick += (_, _) => FreezeIdleTabs();
         reloadTimer.Tick += (_, _) => ReloadChanged();
         menuWatch.Tick += (_, _) => WatchMenu();
+        shieldTimer.Tick += (_, _) =>
+        {
+            shieldTimer.Stop();
+            shield.Visible = false;
+        };
         FormClosed += (_, _) =>
         {
             Downloads.Forget(this);
@@ -201,7 +222,7 @@ sealed partial class BrowserForm : Form
     /// <summary>The toolbar's glyphs differ in width and height: every button gets the box of the largest.</summary>
     void EvenButtons()
     {
-        var buttons = new[] { back, forward, reload, reset, home, emulate, star, country, update };
+        var buttons = new[] { back, forward, reload, reset, home, emulate, star, country, shield, update };
         foreach (var b in buttons) b.MinimumSize = Size.Empty;
         var size = new Size(buttons.Max(b => b.PreferredSize.Width), buttons.Max(b => b.PreferredSize.Height));
         size.Width = size.Height = Math.Max(size.Width, size.Height);
@@ -226,13 +247,14 @@ sealed partial class BrowserForm : Form
         BackColor = host.BackColor = Theme.PageBackground;
         divider.BackColor = Theme.Strip;
         bar.BackColor = Theme.Face;
-        foreach (var b in new[] { back, forward, reload, reset, home, emulate, star, country, update })
+        foreach (var b in new[] { back, forward, reload, reset, home, emulate, star, country, shield, update })
         {
             b.BackColor = Theme.Face;
             b.ForeColor = Theme.Text;
             b.FlatAppearance.MouseOverBackColor = Theme.Mix(Theme.Face, Theme.Text, .12f);
             b.FlatAppearance.MouseDownBackColor = Theme.Mix(Theme.Face, Theme.Text, .2f);
         }
+        shield.ForeColor = DangerRed;
         if (active != null) ShowStar(active); // gold stays gold
         if (active != null) ShowEmulation(active); // and green green
         ShowUpdate();
@@ -310,6 +332,7 @@ sealed partial class BrowserForm : Form
         Tip(reset, L.T("Сбросить Service Worker и кэш сайта, загрузить заново (Ctrl+Shift+R)"));
         Tip(home, L.T("Проекты (Alt+Home). Ctrl+клик или колёсико — в новой вкладке"));
         Tip(country, L.T("Страна поиска"));
+        Tip(shield, L.T("LiteBro заблокировал опасный сайт или всплывающее окно. Клик — список"));
         Tip(emulate, L.T("Инструменты: эмуляция устройства и сети"));
         Tip(ram, L.T("Память браузера, как в диспетчере задач. Клик — диспетчер процессов (Shift+Esc)"));
         address.AccessibleName = L.T("Адрес или поиск");
@@ -545,6 +568,9 @@ sealed partial class BrowserForm : Form
             // A tab that was a terminal is an ordinary one once it leaves: a later /term there starts nothing
             if (tab.TermDir != null && !TermPage.Is(core.Source)) tab.TermDir = tab.TermCommand = null;
             tab.Address = core.Source;
+            // uBlock's block page reached without a NavigationStarting of its own: the red warning instead
+            if (DangerOf(tab, core.Source) is { } blockedPage)
+                BeginInvoke(new Action(() => { if (tab.Core == core) StopDanger(tab, blockedPage); }));
             ApplySite(tab);
             ShowState(tab);
             if (tab.Pinned) SavePinned();
@@ -557,6 +583,14 @@ sealed partial class BrowserForm : Form
         };
         core.NavigationStarting += (_, e) =>
         {
+            // A dangerous site (SafeSites.cs) or uBlock's own block page: this browser's red warning instead,
+            // and a window a site opened by itself onto one is closed (an ad's popunder)
+            if (DangerOf(tab, e.Uri) is { } danger)
+            {
+                e.Cancel = true;
+                BeginInvoke(new Action(() => { if (tab.Core == core) StopDanger(tab, danger); }));
+                return;
+            }
             // A search typed on Google's own page keeps the picked country; history is left as it was
             if (e.NavigationKind == CoreWebView2NavigationKind.NewDocument && !e.IsRedirected &&
                 SearchCountry.Redirect(e.Uri) is { } withCountry)
@@ -607,6 +641,7 @@ sealed partial class BrowserForm : Form
             {
                 tab.ShowingInternalPage = false;
                 tab.FailedUrl = null;
+                tab.DangerUrl = tab.DangerStrict = null;
             }
             SetLoading(tab, true);
         };
@@ -641,6 +676,11 @@ sealed partial class BrowserForm : Form
             }
         };
         core.NewWindowRequested += OnNewWindowRequested;
+        // A frame of a page does not load a dangerous site either; nothing is said about it
+        core.FrameNavigationStarting += (_, e) =>
+        {
+            if (SafeSites.Check(e.Uri) != SafeSites.Kind.None) e.Cancel = true;
+        };
         core.SaveAsUIShowing += (_, e) => OnSaveAs(tab, core, e);
         core.DownloadStarting += (_, e) => Downloads.Starting(this, core, e);
         core.ContextMenuRequested += (_, e) => AddPageTools(tab, core, e);
@@ -2892,6 +2932,9 @@ sealed partial class BrowserForm : Form
                     ["strictTracking"] = App.Current.S.StrictTracking,
                     ["adBlock"] = App.Current.S.AdBlock,
                     ["adBlockState"] = AdBlock.State,
+                    ["safeSites"] = App.Current.S.SafeSites,
+                    ["safeSitesState"] = SafeSites.State,
+                    ["blockPopups"] = App.Current.S.BlockPopups,
                     ["trustLocalCerts"] = App.Current.S.TrustLocalCerts,
                     ["claude"] = App.Current.S.Claude,
                     ["userScripts"] = App.Current.S.UserScripts,
@@ -3546,6 +3589,12 @@ sealed partial class BrowserForm : Form
         // Any page of a split may say where it is scrolled to; that moves nothing but the other half
         if (syncScroll && IsPane(tab)) OnScrolled(tab, e);
         OnPageNet(tab, e);
+        // The red warning about a dangerous site: back to safety, or on to the site after all
+        if (tab.ShowingInternalPage && tab.DangerUrl != null && IsInternal(e.Source) && !Home.Is(e.Source))
+        {
+            OnDangerMessage(tab, e.WebMessageAsJson);
+            return;
+        }
         // The games of this browser's own page about a site that does not answer: a pick and records, nothing more
         if (tab.ShowingInternalPage && tab.FailedUrl != null && IsInternal(e.Source) && !Home.Is(e.Source))
         {
@@ -4061,6 +4110,137 @@ sealed partial class BrowserForm : Form
         return true;
     }
 
+    /// <summary>What LiteBro stops of an address: a listed dangerous site, or the block page of uBlock Origin Lite.</summary>
+    sealed class Danger
+    {
+        public string Url = "";
+        public SafeSites.Kind Kind;
+        public string? Strict;
+    }
+
+    Danger? DangerOf(Tab tab, string uri)
+    {
+        if (uri.StartsWith("chrome-extension://") && uri.IndexOf("/strictblock.html#", StringComparison.Ordinal) is int at && at > 0)
+        {
+            if (tab.AllowStrict == uri) return null;
+            var target = uri.Substring(at + "/strictblock.html#".Length);
+            return new Danger { Url = target, Kind = SafeSites.Kind.None, Strict = uri };
+        }
+        var kind = SafeSites.Check(uri);
+        return kind == SafeSites.Kind.None ? null : new Danger { Url = uri, Kind = kind };
+    }
+
+    /// <summary>
+    /// A dangerous page in a tab: a window a site opened by itself shortly before (an ad's popunder) is closed and the shield
+    /// says so; any other tab shows the red warning in its place.
+    /// </summary>
+    void StopDanger(Tab tab, Danger d)
+    {
+        if (tab.Closed) return;
+        if (tab.OpenedBySite is { } opened && DateTime.Now - opened < TimeSpan.FromSeconds(20))
+        {
+            NoteBlocked(d.Url, d.Kind, dangerous: true, tab.OpenedFrom, d.Strict != null ? tab.Profile : null);
+            CloseTab(tab);
+            return;
+        }
+        ShowInternalPage(tab, Pages.Danger(d.Url, d.Kind, d.Strict != null));
+        tab.DangerUrl = d.Url;
+        tab.DangerStrict = d.Strict;
+    }
+
+    void OnDangerMessage(Tab tab, string json)
+    {
+        Dictionary<string, object>? m;
+        try { m = ProjectStore.Json.Deserialize<Dictionary<string, object>>(json); }
+        catch (Exception) { return; }
+        if (m == null || !(m.TryGetValue("type", out var type) && type as string == "danger")) return;
+        var action = m.TryGetValue("action", out var a) ? a as string : null;
+        var url = tab.DangerUrl!;
+        var strict = tab.DangerStrict;
+        BeginInvoke(new Action(() =>
+        {
+            if (tab.Core is not { } core || tab.DangerUrl != url) return;
+            if (action == "back")
+            {
+                // A tab with nothing to go back to closes: it was opened onto the dangerous site
+                if (core.CanGoBack || tab.Before.Count > 0) { if (tab == active) Step(-1); else core.GoBack(); }
+                else CloseTab(tab);
+            }
+            else if (action == "go")
+            {
+                tab.DangerUrl = tab.DangerStrict = null;
+                tab.OpenedBySite = null;
+                if (strict != null)
+                {
+                    // uBlock lets a site past only from its own page: there «Продолжить»
+                    tab.AllowStrict = strict;
+                    core.Navigate(strict);
+                }
+                else
+                {
+                    SafeSites.Allow(url);
+                    core.Navigate(url);
+                }
+            }
+        }));
+    }
+
+    /// <summary>A window or page stopped: the red shield shows for a while, with a short note beside it.</summary>
+    void NoteBlocked(string url, SafeSites.Kind kind, bool dangerous, Tab? from, string? profile = null)
+    {
+        blocked.RemoveAll(b => b.Url == url);
+        blocked.Insert(0, new Blocked { Url = url, Kind = kind, Dangerous = dangerous, From = from, Profile = profile ?? from?.Profile ?? "" });
+        if (blocked.Count > 10) blocked.RemoveRange(10, blocked.Count - 10);
+        shield.Visible = true;
+        shieldTimer.Stop();
+        shieldTimer.Start();
+        var host = Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : url;
+        var note = dangerous
+            ? L.T("Заблокирован опасный сайт: ") + host + " (" + SafeSites.Short(kind) + ")"
+            : L.T("Заблокировано всплывающее окно: ") + host;
+        if (shield.IsHandleCreated && Visible && WindowState != FormWindowState.Minimized)
+            shieldTip.Show(note, shield, 0, shield.Height, 4000);
+    }
+
+    /// <summary>The shield's menu: what was stopped; a dangerous one opens in a new tab with its warning, a popup as it is.</summary>
+    void ShowBlockedMenu()
+    {
+        shieldTimer.Stop();
+        shieldTimer.Start();
+        var menu = NewMenu();
+        menu.Items.Add(new ToolStripMenuItem(L.T("LiteBro заблокировал:")) { Enabled = false });
+        foreach (var b in blocked.ToList())
+        {
+            var host = Uri.TryCreate(b.Url, UriKind.Absolute, out var u) ? u.Host : b.Url;
+            var text = b.Dangerous
+                ? L.T("Опасный сайт ") + host + " (" + SafeSites.Short(b.Kind) + L.T(") — показать предупреждение")
+                : L.T("Окно без клика ") + host + L.T(" — открыть");
+            var item = new ToolStripMenuItem(text, null, (_, _) =>
+            {
+                blocked.Remove(b);
+                OpenBlocked(b);
+            });
+            item.ForeColor = b.Dangerous ? DangerRed : menu.ForeColor;
+            item.ToolTipText = b.Url;
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem(L.T("Убрать щит"), null, (_, _) =>
+        {
+            blocked.Clear();
+            shieldTimer.Stop();
+            shield.Visible = false;
+        }));
+        menu.Show(shield, new Point(0, shield.Height));
+    }
+
+    /// <summary>A stopped window opened after all, in a tab of its opener's profile; a dangerous one meets its warning there.</summary>
+    async void OpenBlocked(Blocked b)
+    {
+        var tab = await CreateTabAsync(b.Url, b.Profile);
+        if (tab != null) Add(tab, front: true, b.From is { Closed: false } from && tabs.Contains(from) ? from : null);
+    }
+
     /// <summary>A page opens a window: it becomes a tab here, in the background when the link was Ctrl+clicked.</summary>
     async void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
     {
@@ -4081,6 +4261,22 @@ sealed partial class BrowserForm : Form
             e.Handled = true;
             return;
         }
+        var openerTab = tabs.FirstOrDefault(t => t.Core == sender);
+        // A window onto a dangerous site is not opened at all: the red shield says so and can still show it
+        if (SafeSites.Check(e.Uri) is var kind && kind != SafeSites.Kind.None)
+        {
+            e.Handled = true;
+            NoteBlocked(e.Uri, kind, dangerous: true, openerTab);
+            return;
+        }
+        // A site opening windows by itself, with no click (BlockPopups); browser pages and empty windows a script fills go on
+        if (App.Current.S.BlockPopups && !e.IsUserInitiated && sender is CoreWebView2 site && !IsInternal(site.Source)
+            && Uri.TryCreate(e.Uri, UriKind.Absolute, out var wanted) && (wanted.Scheme == "http" || wanted.Scheme == "https"))
+        {
+            e.Handled = true;
+            NoteBlocked(e.Uri, SafeSites.Kind.None, dangerous: false, openerTab);
+            return;
+        }
         var deferral = e.GetDeferral();
         try
         {
@@ -4090,6 +4286,7 @@ sealed partial class BrowserForm : Form
             var tab = await CreateTabAsync(null, opener?.Profile ?? "");
             if (tab?.Core is not { } core) return;
             tab.LastProject = opener?.LastProject;
+            tab.OpenedBySite = DateTime.Now;
             try
             {
                 e.NewWindow = core;

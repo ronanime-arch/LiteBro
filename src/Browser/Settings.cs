@@ -80,6 +80,10 @@ sealed class Settings
     public bool StrictTracking;
     /// <summary>Ads and trackers blocked by uBlock Origin Lite (AdBlock.cs); off by default: switched on, it downloads itself.</summary>
     public bool AdBlock;
+    /// <summary>Dangerous sites (phishing, malware, scams) from open lists are stopped with a warning (SafeSites.cs); on by default.</summary>
+    public bool SafeSites = true;
+    /// <summary>Windows a site opens without a click are not opened; on by default.</summary>
+    public bool BlockPopups = true;
     /// <summary>A "save as" window asks where each download goes; on by default.</summary>
     public bool AskDownload = true;
     /// <summary>The downloads and update button stays on the toolbar with nothing to show; off by default.</summary>
@@ -108,7 +112,7 @@ sealed class Settings
 
     static readonly string[] Keys =
     {
-        "searchurl", "searchcountry", "theme", "language", "gpu", "extrabrowserargs", "localhosts", "otherbrowser", "externaltomain", "localonly", "netjournal", "allowhosts", "ignorecors", "clearonexit", "autoreload", "autofill", "stricttracking", "adblock", "tabmute", "trustlocalcerts", "claude", "userscripts", "cdp", "debugport", "autoupdate", "freezetabs", "suspendafter", "unloadafter", "disabled", "defaults",
+        "searchurl", "searchcountry", "theme", "language", "gpu", "extrabrowserargs", "localhosts", "otherbrowser", "externaltomain", "localonly", "netjournal", "allowhosts", "ignorecors", "clearonexit", "autoreload", "autofill", "stricttracking", "adblock", "safesites", "blockpopups", "tabmute", "trustlocalcerts", "claude", "userscripts", "cdp", "debugport", "autoupdate", "freezetabs", "suspendafter", "unloadafter", "disabled", "defaults",
     };
 
     public static Settings Load()
@@ -156,6 +160,8 @@ sealed class Settings
                 case "autofill": s.Autofill = IsTrue(value); break;
                 case "stricttracking": s.StrictTracking = IsTrue(value); break;
                 case "adblock": s.AdBlock = IsTrue(value); break;
+                case "safesites": s.SafeSites = IsTrue(value); break;
+                case "blockpopups": s.BlockPopups = IsTrue(value); break;
                 case "tabmute": s.TabMute = IsTrue(value); break;
                 case "askdownload": s.AskDownload = IsTrue(value); break;
                 case "showdownloads": s.ShowDownloads = IsTrue(value); break;
@@ -342,6 +348,10 @@ sealed class Settings
         "StrictTracking = " + Bool(StrictTracking),
         L.T("# Блокировать рекламу и трекеры uBlock Origin Lite; при первом включении скачивается с GitHub"),
         "AdBlock = " + Bool(AdBlock),
+        L.T("# Опасные сайты: фишинг, вирусы и мошенничество из открытых списков останавливаются красным предупреждением"),
+        "SafeSites = " + Bool(SafeSites),
+        L.T("# Не открывать окна, которые сайт открывает сам, без клика"),
+        "BlockPopups = " + Bool(BlockPopups),
         L.T("# Доверять сертификатам серверов на этом компьютере (localhost, *.localhost, 127.x, ::1)"),
         "TrustLocalCerts = " + Bool(TrustLocalCerts),
         L.T("# Доступ для Claude: Claude Code и Claude Desktop видят вкладки и действуют в них (LiteBro.exe mcp)"),

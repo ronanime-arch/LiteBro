@@ -164,6 +164,55 @@ static class Pages
             : "") +
         "<p><a href=\"" + H(url) + L.T("\">Попробовать ещё раз</a> <span class=muted>(F5)</span></p>") + Games.Block());
 
+    /// <summary>
+    /// The red warning about a dangerous site (SafeSites.cs) or one uBlock Origin Lite stopped: what it is, what to do,
+    /// back to safety, or on after a second click. Red in both themes: it must not look like any other page.
+    /// </summary>
+    public static string Danger(string url, SafeSites.Kind kind, bool byUblock)
+    {
+        var host = Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : url;
+        string shown;
+        try { shown = Uri.UnescapeDataString(url); }
+        catch (Exception) { shown = url; }
+        var again = byUblock
+            ? L.T("Точно открыть? Откроется страница uBlock, там нажмите «Продолжить».")
+            : L.T("Точно открыть? Нажмите ещё раз. Разрешение действует до закрытия LiteBro.");
+        return "<!doctype html><html><head><meta charset=utf-8><title>" + H(L.T("Опасный сайт")) + "</title><style>" +
+            ":root{color-scheme:dark}" +
+            "body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.6 'Segoe UI',sans-serif;background:#b71c1c;color:#fff}" +
+            "main{max-width:680px;padding:32px 24px}" +
+            "svg{width:72px;height:72px;display:block;margin-bottom:12px}" +
+            "h1{font-size:28px;font-weight:600;margin:0 0 8px}" +
+            ".lead{font-size:18px;margin:0 0 16px}" +
+            ".kind{font-size:16px;font-weight:600;background:rgba(0,0,0,.22);border-left:4px solid #ffd54f;padding:10px 14px;border-radius:4px;margin:0 0 16px}" +
+            "p{margin:0 0 12px}.muted{opacity:.85;font-size:13px}" +
+            "details{margin:16px 0;font-size:13px}summary{cursor:pointer;opacity:.9}" +
+            "code{display:block;margin-top:6px;padding:8px 10px;background:rgba(0,0,0,.25);border-radius:4px;font:12px Consolas,monospace;word-break:break-all}" +
+            ".row{display:flex;flex-wrap:wrap;align-items:center;gap:20px;margin-top:24px}" +
+            "button{font:600 15px 'Segoe UI',sans-serif;padding:10px 22px;border:0;border-radius:6px;background:#fff;color:#b71c1c;cursor:pointer}" +
+            "button:hover{background:#ffebee}" +
+            "a{color:#fff;opacity:.85;font-size:13px;cursor:pointer;text-decoration:underline}a.sure{opacity:1;font-weight:600;color:#ffd54f}" +
+            "</style></head><body><main>" +
+            "<svg viewBox='0 0 24 24' aria-hidden=true><path fill='#fff' d='M12 1 3 5v6c0 5.5 3.8 10.7 9 12 5.2-1.3 9-6.5 9-12V5z'/>" +
+            "<path fill='#b71c1c' d='M11 6h2v8h-2zm0 10h2v2h-2z'/></svg>" +
+            "<h1>" + H(L.T("Опасный сайт")) + "</h1>" +
+            "<p class=lead>" + H(L.T("LiteBro не стал открывать ")) + "<b>" + H(host) + "</b>.</p>" +
+            "<p class=kind>" + H(SafeSites.Describe(kind)) + "</p>" +
+            "<p>" + H(L.T("Не вводите там пароли, коды из SMS и данные карт и ничего оттуда не скачивайте.")) + "</p>" +
+            "<p class=muted>" + H(L.T("Такие вкладки часто открывает реклама на сайтах с кряками, торрентами и бесплатными фильмами, даже если вы ничего не нажимали.")) + "</p>" +
+            "<details><summary>" + H(L.T("Подробнее")) + "</summary>" +
+            "<p>" + H(L.T("Источник: список ")) + H(SafeSites.ListOf(kind)) + "</p>" +
+            "<p>" + H(L.T("Полный адрес:")) + "<code>" + H(shown) + "</code></p></details>" +
+            "<div class=row><button id=back autofocus>" + H(L.T("Назад, в безопасность")) + "</button>" +
+            "<a id=go data-again=\"" + H(again) + "\">" + H(L.T("Всё равно открыть (небезопасно)")) + "</a></div>" +
+            "<script>const send=a=>window.chrome&&chrome.webview&&chrome.webview.postMessage({type:'danger',action:a});" +
+            "document.getElementById('back').onclick=()=>send('back');" +
+            "const go=document.getElementById('go');go.onclick=()=>{if(go.classList.contains('sure'))send('go');" +
+            "else{go.classList.add('sure');go.textContent=go.dataset.again;}};" +
+            "addEventListener('keydown',e=>{if(e.key==='Escape')send('back');});</script>" +
+            "</main></body></html>";
+    }
+
     static string H(string s) => WebUtility.HtmlEncode(s);
 
     static string Page(string title, bool spinner, string body) =>

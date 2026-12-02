@@ -225,7 +225,7 @@ static class Downloads
         {
             item.Running = item.Op.State == CoreWebView2DownloadState.InProgress;
             item.Received = item.Op.BytesReceived;
-            item.Total = item.Op.TotalBytesToReceive is long t ? t : 0;
+            item.Total = item.Op.TotalBytesToReceive is ulong t && t < long.MaxValue ? (long)t : 0;
         }
         catch (Exception) { item.Running = false; } // its WebView is gone
     }

@@ -80,6 +80,12 @@ sealed class Settings
     public bool StrictTracking;
     /// <summary>Ads and trackers blocked by uBlock Origin Lite (AdBlock.cs); off by default: switched on, it downloads itself.</summary>
     public bool AdBlock;
+    /// <summary>A "save as" window asks where each download goes; on by default.</summary>
+    public bool AskDownload = true;
+    /// <summary>Where downloads go without asking; empty — Windows' Downloads folder.</summary>
+    public string DownloadFolder = "";
+    /// <summary>The downloads and update button stays on the toolbar with nothing to show; off by default.</summary>
+    public bool ShowDownloads;
     /// <summary>A click on a tab's speaker mutes it; off by default.</summary>
     public bool TabMute;
     /// <summary>Certificate errors of servers on this machine are let through; off by default.</summary>
@@ -153,6 +159,9 @@ sealed class Settings
                 case "stricttracking": s.StrictTracking = IsTrue(value); break;
                 case "adblock": s.AdBlock = IsTrue(value); break;
                 case "tabmute": s.TabMute = IsTrue(value); break;
+                case "askdownload": s.AskDownload = IsTrue(value); break;
+                case "downloadfolder": s.DownloadFolder = value; break;
+                case "showdownloads": s.ShowDownloads = IsTrue(value); break;
                 case "trustlocalcerts": s.TrustLocalCerts = IsTrue(value); break;
                 case "claude": s.Claude = IsTrue(value); break;
                 case "userscripts": s.UserScripts = IsTrue(value); break;
@@ -349,6 +358,14 @@ sealed class Settings
         L.T("# --- Обновления ---"),
         L.T("# Проверять новую версию в выпусках GitHub (раз в 6 часов, не в режиме «только localhost») и предлагать установить"),
         "AutoUpdate = " + Bool(AutoUpdate),
+        "",
+        L.T("# --- Загрузки ---"),
+        L.T("# Спрашивать, куда сохранять каждый файл (окно «Сохранить как»)"),
+        "AskDownload = " + Bool(AskDownload),
+        L.T("# Папка для файлов без вопроса; пусто — папка «Загрузки» Windows"),
+        "DownloadFolder = " + DownloadFolder,
+        L.T("# Кнопка загрузок и обновлений всегда на панели; выключено — только пока идёт загрузка или вышло обновление"),
+        "ShowDownloads = " + Bool(ShowDownloads),
         "",
         L.T("# --- Вкладки ---"),
         L.T("# Клик по значку звука на вкладке выключает её звук"),

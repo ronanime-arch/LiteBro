@@ -54,7 +54,9 @@ sealed partial class BrowserForm : Form
     };
     readonly ToolTip tips = new();
     readonly TableLayoutPanel bar;
-    readonly ToolButton back, forward, reload, reset, home, country, star, emulate, update;
+    readonly ToolButton back, forward, reload, reset, home, country, star, emulate;
+    // The new version and the downloads share one button: green for the update, a spinning ring while files come
+    readonly ActivityButton update;
     const string GlyphUpdate = "\uE896";
     static readonly Color UpdateGreen = Color.FromArgb(0x1f, 0x9d, 0x55);
     const string GlyphStar = "\uE734", GlyphStarFilled = "\uE735", GlyphReset = "\uE75C", GlyphTools = "\uE90F";
@@ -121,7 +123,8 @@ sealed partial class BrowserForm : Form
         star = MakeButton(GlyphStar, ShowFavoriteMenu);
         emulate = MakeButton(GlyphTools, ShowToolsMenu);
         emulate.Visible = false;
-        update = MakeButton(GlyphUpdate, () => _ = App.Current.InstallUpdateAsync(this));
+        update = new ActivityButton();
+        StyleButton(update, GlyphUpdate, ClickUpdate);
         update.Visible = false;
         countryGlyphFont = country.Font;
 
@@ -180,6 +183,7 @@ sealed partial class BrowserForm : Form
         menuWatch.Tick += (_, _) => WatchMenu();
         FormClosed += (_, _) =>
         {
+            Downloads.Forget(this);
             foreach (var w in watchers.Values) w.Dispose();
             watchers.Clear();
         };
@@ -315,16 +319,73 @@ sealed partial class BrowserForm : Form
     /// <summary>The green button of a new version (Updates.cs): seen once a check found one.</summary>
     public void ShowUpdate()
     {
-        // Filled green with a white arrow: a green glyph alone was hard to see on the dark toolbar
-        update.BackColor = UpdateGreen;
-        update.ForeColor = Color.White;
-        update.FlatAppearance.MouseOverBackColor = Theme.Mix(UpdateGreen, Color.White, .15f);
-        update.FlatAppearance.MouseDownBackColor = Theme.Mix(UpdateGreen, Color.Black, .15f);
-        update.Visible = Updates.Available != null;
-        update.Enabled = !Updates.Busy;
+        bool hasUpdate = Updates.Available != null, files = Downloads.Shown;
+        // Filled green with a white arrow, only for a new version: a green glyph alone was hard to see on the dark toolbar
+        var face = hasUpdate ? UpdateGreen : Theme.Face;
+        update.BackColor = face;
+        update.ForeColor = hasUpdate ? Color.White : Theme.Text;
+        update.FlatAppearance.MouseOverBackColor = hasUpdate ? Theme.Mix(UpdateGreen, Color.White, .15f) : Theme.Mix(Theme.Face, Theme.Text, .12f);
+        update.FlatAppearance.MouseDownBackColor = hasUpdate ? Theme.Mix(UpdateGreen, Color.Black, .15f) : Theme.Mix(Theme.Face, Theme.Text, .2f);
+        update.Spinning = Downloads.Running > 0;
+        update.Fraction = Downloads.Fraction;
+        update.Visible = hasUpdate || files || App.Current.S.ShowDownloads;
+        update.Enabled = true; // while an update installs, a click still opens the downloads
+        var tip = "";
         if (Updates.Available is { } r)
-            Tip(update, Updates.Busy ? Updates.State
-                : L.T("Доступна новая версия LiteBro ") + r.Version + L.T(". Установить (LiteBro и программы проектов закроются)"));
+            tip = Updates.Busy ? Updates.State
+                : L.T("Доступна новая версия LiteBro ") + r.Version + L.T(". Установить (LiteBro и программы проектов закроются)");
+        if (files) tip = Downloads.Summary() + (tip.Length > 0 ? "\n\n" + tip : "");
+        if (tip.Length == 0) tip = L.T("Загрузки (Ctrl+J) и обновления");
+        if (tip.Length > 0 && tips.GetToolTip(update) != tip) Tip(update, tip);
+    }
+
+    /// <summary>The shared button: the downloads list, the update, or a menu with both.</summary>
+    void ClickUpdate()
+    {
+        bool files = Downloads.Shown;
+        if (Updates.Busy)
+        {
+            OpenDownloads();
+            return;
+        }
+        if (Updates.Available is not { } r)
+        {
+            if (files)
+            {
+                OpenDownloads();
+                return;
+            }
+            // Kept on the toolbar with nothing new: the list, or a look for a new version
+            var idle = NewMenu();
+            idle.Items.Add(new ToolStripMenuItem(L.T("Загрузки (Ctrl+J)"), null, (_, _) => OpenDownloads()));
+            idle.Items.Add(new ToolStripMenuItem(L.T("Проверить обновления"), null, (_, _) => CheckUpdates()));
+            idle.Show(update, new Point(0, update.Height));
+            return;
+        }
+        if (!files)
+        {
+            _ = App.Current.InstallUpdateAsync(this);
+            return;
+        }
+        var menu = NewMenu();
+        menu.Items.Add(new ToolStripMenuItem(L.T("Загрузки (Ctrl+J)"), null, (_, _) => OpenDownloads()));
+        menu.Items.Add(new ToolStripMenuItem(L.T("Установить LiteBro ") + r.Version, null, (_, _) => _ = App.Current.InstallUpdateAsync(this)));
+        menu.Show(update, new Point(0, update.Height));
+    }
+
+    /// <summary>«Проверить обновления» on the button: a new version turns it green, else the answer in a window.</summary>
+    async void CheckUpdates()
+    {
+        await Updates.CheckAsync(manual: true);
+        if (Updates.Available == null && !IsDisposed && Updates.State.Length > 0)
+            MessageBox.Show(this, Updates.State, "LiteBro", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    /// <summary>The engine's list of downloads (progress, open, show in folder), at the top right of the page in front.</summary>
+    void OpenDownloads()
+    {
+        try { Core?.OpenDefaultDownloadDialog(); }
+        catch (Exception) { } // an older WebView2 runtime
     }
 
     /// <summary>Updates.cs changed what it knows: the button, and the «Для разработчика» pages.</summary>
@@ -343,18 +404,17 @@ sealed partial class BrowserForm : Form
         strip.Invalidate();
     }
 
-    ToolButton MakeButton(string glyph, Action click)
+    ToolButton MakeButton(string glyph, Action click) => StyleButton(new ToolButton(), glyph, click);
+
+    static ToolButton StyleButton(ToolButton b, string glyph, Action click)
     {
-        var b = new ToolButton
-        {
-            Text = glyph,
-            Font = new Font(IconFont, 11f),
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlatStyle = FlatStyle.Flat,
-            Padding = new Padding(4, 1, 4, 1),
-            Margin = new Padding(1, 0, 1, 0),
-        };
+        b.Text = glyph;
+        b.Font = new Font(IconFont, 11f);
+        b.AutoSize = true;
+        b.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        b.FlatStyle = FlatStyle.Flat;
+        b.Padding = new Padding(4, 1, 4, 1);
+        b.Margin = new Padding(1, 0, 1, 0);
         b.FlatAppearance.BorderSize = 0;
         b.Click += (_, _) => click();
         return b;
@@ -599,6 +659,7 @@ sealed partial class BrowserForm : Form
         };
         core.NewWindowRequested += OnNewWindowRequested;
         core.SaveAsUIShowing += (_, e) => OnSaveAs(tab, core, e);
+        core.DownloadStarting += (_, e) => Downloads.Starting(this, core, e);
         core.ContextMenuRequested += (_, e) => AddPageTools(tab, core, e);
         // Not from inside the WebView's own event: closing the tab closes that WebView
         core.WindowCloseRequested += (_, _) => BeginInvoke(new Action(() => CloseTab(tab)));
@@ -2504,7 +2565,8 @@ sealed partial class BrowserForm : Form
         App.Current.ShellMaybeUnused();
         var c = tab.Ctl;
         tab.Ctl = null;
-        c?.Close();
+        // A file still coming through it: the WebView waits hidden until it is in
+        if (c != null && !Downloads.Hold(c, this)) c.Close();
         // The last tab of a project with «Не хранить кэш» in its own profile takes the cache along
         App.Current.ProfileMaybeUnused(tab.Profile, Handle);
         if (tab == active)
@@ -2556,6 +2618,8 @@ sealed partial class BrowserForm : Form
             if (tab.InactiveSince is not { } since || tab.Core is not { } core) continue;
             // Nor a terminal: what runs in it goes on printing
             if (core.IsDocumentPlayingAudio || tab.Term != null || App.Current.IsRunningSite(tab.Site)) continue;
+            // Nor one a file downloads through: closing its WebView could end the download
+            if (Downloads.RunningIn(core)) continue;
             // Nor a project's tab it says never to freeze («Настройка профиля»)
             if (SiteProject(tab)?.Site.NoFreeze == true) continue;
             // Nor a site whose storage a storage page shows: it reads it from the live page
@@ -2853,6 +2917,9 @@ sealed partial class BrowserForm : Form
                     ["scriptsDir"] = UserScripts.Dir,
                     ["exe"] = Application.ExecutablePath,
                     ["tabMute"] = App.Current.S.TabMute,
+                    ["askDownload"] = App.Current.S.AskDownload,
+                    ["showDownloads"] = App.Current.S.ShowDownloads,
+                    ["downloadDir"] = Downloads.Folder,
                     ["externalToMain"] = App.Current.S.ExternalToMain,
                     ["freezeTabs"] = App.Current.S.FreezeTabs,
                     ["suspendAfter"] = App.Current.S.SuspendAfter,
@@ -2868,6 +2935,20 @@ sealed partial class BrowserForm : Form
                     ["claudeBusy"] = ClaudeConnect.Busy,
                 },
             }));
+    }
+
+    /// <summary>«Изменить папку» on /dev: where downloads go without asking, and where the window starts.</summary>
+    void PickDownloadFolder()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = L.T("Папка для загрузок"),
+            SelectedPath = Downloads.Folder,
+            ShowNewFolderButton = true,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.SelectedPath.Length == 0) return;
+        App.Current.S.Change(s => s.DownloadFolder = dialog.SelectedPath);
+        App.Current.ApplyDev();
     }
 
     /// <summary>The journal entries the /net page shows, into a file the user picks.</summary>
@@ -3481,6 +3562,7 @@ sealed partial class BrowserForm : Form
         ["mockSave"] = new[] { "net" }, ["mockOn"] = new[] { "net" }, ["mockDelete"] = new[] { "net" },
         ["dev"] = new[] { "dev" }, ["lang"] = new[] { "dev" }, ["devReset"] = new[] { "dev" }, ["settingsReset"] = new[] { "dev" },
         ["storage"] = new[] { "storage" }, ["permsOpen"] = new[] { "dev" }, ["setting"] = new[] { "dev" }, ["adBlockOpen"] = new[] { "dev" }, ["scriptsOpen"] = new[] { "dev" },
+        ["downloadFolder"] = new[] { "dev" }, ["downloadsOpen"] = new[] { "dev" },
         ["updateCheck"] = new[] { "dev" }, ["updateInstall"] = new[] { "dev" }, ["claudeConnect"] = new[] { "dev" },
         ["termStart"] = new[] { "term" }, ["termIn"] = new[] { "term" }, ["termSize"] = new[] { "term" },
         ["openLink"] = new[] { "term", "console" },
@@ -3628,6 +3710,18 @@ sealed partial class BrowserForm : Form
                 break;
             case "adBlockOpen" when Dev.Is(e.Source):
                 OpenAdBlockSettings(tab);
+                break;
+            case "downloadFolder" when Dev.Is(e.Source):
+                BeginInvoke(new Action(PickDownloadFolder));
+                break;
+            case "downloadsOpen" when Dev.Is(e.Source):
+                try
+                {
+                    var dir = Downloads.Folder;
+                    Directory.CreateDirectory(dir);
+                    System.Diagnostics.Process.Start("explorer.exe", "\"" + dir + "\"");
+                }
+                catch (Exception) { }
                 break;
             case "scriptsOpen" when Dev.Is(e.Source):
                 try
@@ -3970,6 +4064,8 @@ sealed partial class BrowserForm : Form
                 return () => { if (active != null) Snapshot(active, full: true); };
             case Keys.Shift | Keys.Escape:
                 return ShowTaskManager;
+            case Keys.Control | Keys.J:
+                return OpenDownloads;
             // Out of a page's full screen, as in other browsers
             case Keys.Escape when fullScreen != null:
             case Keys.F11 when fullScreen != null:
@@ -3981,7 +4077,7 @@ sealed partial class BrowserForm : Form
     static readonly HashSet<Keys> TermKeys = new()
     {
         Keys.Control | Keys.L, Keys.Control | Keys.R, Keys.F5, Keys.Alt | Keys.D, Keys.Alt | Keys.Left, Keys.Alt | Keys.Right,
-        Keys.Control | Keys.Shift | Keys.R, Keys.Control | Keys.F5,
+        Keys.Control | Keys.Shift | Keys.R, Keys.Control | Keys.F5, Keys.Control | Keys.J,
     };
 
     // Keys pressed while the page has focus arrive here instead of ProcessCmdKey
@@ -4136,6 +4232,17 @@ sealed partial class BrowserForm : Form
     {
         base.OnFormClosing(e);
         if (e.Cancel) return;
+        // Files still coming through this window (or any, when it is the last): they would end with it
+        if (!clearing && e.CloseReason == CloseReason.UserClosing && !App.Current.Quitting)
+        {
+            int n = App.Current.Forms.Count <= 1 ? Downloads.Running : Downloads.RunningIn(this);
+            if (n > 0 && MessageBox.Show(this, L.T("Ещё загружаются файлы: ") + n + L.T(". Если закрыть окно, загрузка прервётся. Закрыть?"),
+                    "LiteBro", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+        }
         // The last window: cookies and cache go first, while the engine still runs (a few seconds at most)
         if (!clearing && e.CloseReason != CloseReason.WindowsShutDown && e.CloseReason != CloseReason.TaskManagerClosing
             && App.Current.ClearsOnClose(this))
@@ -4189,7 +4296,65 @@ sealed class DarkMenuColors : ProfessionalColorTable
 }
 
 /// <summary>A toolbar button that never takes keyboard focus away from the page.</summary>
-sealed class ToolButton : Button
+class ToolButton : Button
 {
     public ToolButton() => SetStyle(ControlStyles.Selectable, false);
+}
+
+/// <summary>The update and downloads button: a ring turns around its arrow while files come.</summary>
+sealed class ActivityButton : ToolButton
+{
+    readonly Timer turn = new() { Interval = 40 };
+    int angle;
+    bool spinning;
+
+    public ActivityButton() => turn.Tick += (_, _) =>
+    {
+        angle = (angle + 12) % 360;
+        Invalidate();
+    };
+
+    /// <summary>The share of the bytes in, when known: the ring shows it under the turning arc.</summary>
+    public double? Fraction { get; set; }
+
+    public bool Spinning
+    {
+        get => spinning;
+        set
+        {
+            if (spinning == value) return;
+            spinning = value;
+            // Turns only while seen: no timer for a hidden window
+            turn.Enabled = value;
+            Invalidate();
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (!spinning || !Visible) return;
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        float w = Math.Max(2f, Height / 14f), d = Math.Min(Width, Height) - w - 4;
+        var r = new RectangleF((Width - d) / 2f, (Height - d) / 2f, d, d);
+        using (var track = new Pen(Color.FromArgb(60, ForeColor), w)) g.DrawEllipse(track, r);
+        var accent = Color.FromArgb(0x4d, 0x8b, 0xfe);
+        if (Fraction is { } f && f > 0)
+            using (var done = new Pen(Color.FromArgb(120, accent), w)) g.DrawArc(done, r, -90, (float)(360 * f));
+        using var arc = new Pen(accent, w) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round };
+        g.DrawArc(arc, r, angle - 90, 90);
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        turn.Enabled = spinning && Visible;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) turn.Dispose();
+        base.Dispose(disposing);
+    }
 }

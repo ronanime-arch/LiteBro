@@ -129,6 +129,8 @@ sealed class App : ApplicationContext
         PhoneFind.Start(AskPhone, action => ui.Post(_ => action(), null));
         // A new version, a download, a failure: the toolbars and the developer pages follow
         Updates.Changed += () => { foreach (var form in forms.ToList()) form.UpdateChanged(); };
+        // A file started, moved on or came: the button the update shares
+        Downloads.Changed += () => { foreach (var form in forms.ToList()) form.ShowUpdate(); };
         Updates.Start();
         // A script saved or deleted: every WebView gets the new loader for its next page
         UserScripts.Changed += () => ui.Post(_ => { foreach (var form in forms.ToList()) form.ApplyUserScripts(); }, null);
@@ -617,6 +619,11 @@ sealed class App : ApplicationContext
                 if (Env != null && EngineKey() != engineKey) restart ??= RestartEngineAsync();
                 break;
             case "tabMute": S.Change(s => s.TabMute = on); break;
+            case "askDownload": S.Change(s => s.AskDownload = on); break;
+            case "showDownloads":
+                S.Change(s => s.ShowDownloads = on);
+                foreach (var form in forms.ToList()) form.ShowUpdate();
+                break;
             case "autoUpdate":
                 S.Change(s => s.AutoUpdate = on);
                 if (on && !S.LocalOnly) _ = Updates.CheckAsync();
@@ -647,8 +654,12 @@ sealed class App : ApplicationContext
     {
         var running = launchers.Values.Where(l => l.Running).Select(l => l.Project.Name).Distinct().ToList();
         if (!await Updates.InstallAsync(owner, running)) return;
+        Quitting = true;
         foreach (var form in forms.ToList()) form.Close();
     }
+
+    /// <summary>The windows close for an update: they ask nothing more.</summary>
+    public bool Quitting { get; private set; }
 
     /// <summary>A switch of the «Для разработчика» page: every window's toolbar, menus and pages follow it.</summary>
     public void ApplyDev()

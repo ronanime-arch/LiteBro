@@ -339,11 +339,29 @@ sealed partial class BrowserForm : Form
         if (tip.Length > 0 && tips.GetToolTip(update) != tip) Tip(update, tip);
     }
 
-    /// <summary>The shared button: the downloads list while files come (or with nothing new), else the update.</summary>
+    /// <summary>
+    /// The shared button: the update alone installs it, downloads alone open their list; both, or nothing at all
+    /// (kept on the toolbar by «Кнопка всегда на панели»), give a menu.
+    /// </summary>
     void ClickUpdate()
     {
-        if (Updates.Available != null && !Updates.Busy && Downloads.Running == 0) _ = App.Current.InstallUpdateAsync(this);
-        else OpenDownloads();
+        bool files = Downloads.Shown, newVersion = Updates.Available != null && !Updates.Busy;
+        if (newVersion && !files)
+        {
+            _ = App.Current.InstallUpdateAsync(this);
+            return;
+        }
+        if (files && !newVersion)
+        {
+            OpenDownloads();
+            return;
+        }
+        var menu = NewMenu();
+        menu.Items.Add(new ToolStripMenuItem(L.T("Загрузки"), null, (_, _) => OpenDownloads()) { ShortcutKeyDisplayString = "Ctrl+J" });
+        if (newVersion)
+            menu.Items.Add(new ToolStripMenuItem(L.T("Установить обновление ") + Updates.Available!.Version, null,
+                (_, _) => _ = App.Current.InstallUpdateAsync(this)));
+        menu.Show(update, new Point(0, update.Height));
     }
 
     /// <summary>The engine's list of downloads (progress, open, show in folder), at the top right of the page in front.</summary>

@@ -965,3 +965,4 @@ Claude Code не найден.	Claude Code was not found.
 # --- Загрузки ---	# --- Downloads ---
 # Спрашивать, куда сохранять каждый файл (окно «Сохранить как»)	# Ask where to save each file (a “Save as” window)
 # Кнопка загрузок и обновлений всегда на панели; выключено — только пока идёт загрузка или вышло обновление	# Downloads and updates button always on the toolbar; off: only while a file downloads or an update is out
+Установить обновление	Install update

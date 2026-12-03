@@ -1,0 +1,530 @@
+import SwiftUI
+import UIKit
+
+/// The «Claude» remote (template A, «Графит»): three tabs, each with one job.
+/// «Claude» — where to work (repositories in ~/work and their tmux sessions), «Терминал» — the agents
+/// of the session on screen, answers to Claude and keys, «Админ Pi» — the machine, services, jobs, secrets.
+/// The terminal signs in once; `PiLink` reuses that sign-in for `lb` over exec channels.
+struct ClaudeHub: View {
+    enum Tab: Hashable { case claude, terminal, admin }
+
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var term: TerminalSession
+    @StateObject private var pi: PiLink
+    @State private var tab = Tab.claude
+    @State private var password = ""
+    @State private var save = true
+
+    init(host: SSHHost) {
+        let t = TerminalSession(host: host)
+        // Back into the session the phone used last; without the kit — the old command (tmux «claude» in ~/work)
+        t.startCommand = "if [ -x \"$HOME/.local/bin/lb\" ]; then \"$HOME/.local/bin/lb\" attach; else " + SSHHost.claudeCommand + "; fi"
+        _term = StateObject(wrappedValue: t)
+        _pi = StateObject(wrappedValue: PiLink(host: host))
+    }
+
+    var body: some View {
+        NavigationStack {
+            TabView(selection: $tab) {
+                ClaudeTab(pi: pi, term: term, tab: $tab)
+                    .tabItem { Label(L("Claude"), systemImage: "sparkles") }
+                    .tag(Tab.claude)
+                TerminalTab(pi: pi, term: term, password: $password, save: $save, go: signIn)
+                    .tabItem { Label(L("Терминал"), systemImage: "terminal") }
+                    .tag(Tab.terminal)
+                AdminTab(pi: pi)
+                    .tabItem { Label(L("Админ Pi"), systemImage: "server.rack") }
+                    .tag(Tab.admin)
+            }
+            .tint(Color(hex: "#f0a27f"))
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L("Готово")) { dismiss() } }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { term.start() }
+        .onDisappear { term.close(); pi.close() }
+        .onChange(of: term.state) { s in
+            if s == .open, let a = term.auth { pi.connect(auth: a) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            // iOS drops connections of a suspended app: back on screen, sign in again
+            if case .closed = term.state { term.start() }
+            if !pi.connected, let a = term.auth, term.state == .open { pi.connect(auth: a) }
+        }
+    }
+
+    private var title: String {
+        switch tab {
+        case .claude: return term.host.name
+        case .terminal: return pi.status?.current.map { $0.repo ?? $0.session } ?? term.host.name
+        case .admin: return pi.status?.machine.host ?? term.host.name
+        }
+    }
+
+    private func signIn() {
+        guard !password.isEmpty else { return }
+        term.signIn(password: password, save: save)
+        password = ""
+    }
+}
+
+// MARK: - Look
+
+private enum Look {
+    static let accent = Color(hex: "#d97757")
+    static let soft = Color(hex: "#f0a27f")
+    static let ok = Color(hex: "#6fd08c")
+
+    static func state(_ s: String?) -> (String, Color)? {
+        switch s {
+        case "waiting": return (L("ждёт ответа"), soft)
+        case "working": return (L("думает"), ok)
+        case "done": return (L("готово"), .secondary)
+        default: return nil
+        }
+    }
+
+    static func ago(_ t: Int?) -> String? {
+        guard let t else { return nil }
+        let s = max(0, Int(Date().timeIntervalSince1970) - t)
+        if s < 90 { return L("только что") }
+        if s < 3600 { return String(s / 60) + " " + L("мин назад") }
+        if s < 86400 { return String(s / 3600) + " " + L("ч назад") }
+        return String(s / 86400) + " " + L("дн назад")
+    }
+}
+
+/// What is wrong with the link to the server, over any tab
+private struct PiBanner: View {
+    @ObservedObject var pi: PiLink
+    @State private var installing = false
+    @State private var output: String?
+
+    var body: some View {
+        Group {
+            if pi.missing || pi.outdated {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(pi.missing ? L("На сервере нет набора LiteBro") : L("Набор LiteBro на сервере устарел"))
+                        .font(.headline)
+                    Text(L("Он нужен для списка репозиториев, агентов и «Админ Pi»: команда lb, хуки Claude Code, правила, агенты, скиллы и настройки tmux. Ставится в домашнюю папку, повторная установка ничего не ломает."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button {
+                        installing = true
+                        pi.install { out in installing = false; output = out }
+                    } label: {
+                        if installing { ProgressView() } else { Text(L("Настроить сервер")) }
+                    }
+                    .buttonStyle(.borderedProminent).tint(Look.accent).disabled(installing || !pi.connected)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 16))
+            } else if let e = pi.error, !pi.connected {
+                Text(verbatim: e).font(.footnote).foregroundStyle(Look.soft)
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+        .sheet(item: Binding(get: { output.map { Said(text: $0) } }, set: { output = $0?.text })) { s in
+            NavigationStack {
+                ScrollView { Text(verbatim: s.text).font(.system(.footnote, design: .monospaced)).padding().textSelection(.enabled) }
+                    .navigationTitle(L("Настройка сервера")).navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("Готово")) { output = nil } } }
+            }
+        }
+    }
+}
+
+private struct Said: Identifiable {
+    let text: String
+    var id: String { text }
+}
+
+// MARK: - «Claude»: where to work
+
+private struct ClaudeTab: View {
+    @ObservedObject var pi: PiLink
+    @ObservedObject var term: TerminalSession
+    @Binding var tab: ClaudeHub.Tab
+
+    var body: some View {
+        List {
+            Section {
+                PiBanner(pi: pi).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                Button { tab = .terminal } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Продолжить")).font(.footnote).opacity(0.85)
+                        Text(verbatim: pi.status?.current.map { $0.repo ?? $0.session } ?? L("последнюю беседу"))
+                            .font(.title3.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 14).padding(.horizontal, 16)
+                    .background(Look.accent, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }
+            if let repos = pi.status?.repos {
+                Section {
+                    ForEach(repos) { r in
+                        Button { open(r.name, new: false) } label: { RepoRow(repo: r) }
+                            .contextMenu {
+                                Button { open(r.name, new: false) } label: { Label(L("Продолжить беседу"), systemImage: "arrow.uturn.forward") }
+                                Button { open(r.name, new: true) } label: { Label(L("Новая беседа"), systemImage: "plus.bubble") }
+                            }
+                            .swipeActions {
+                                Button { open(r.name, new: true) } label: { Label(L("Новая"), systemImage: "plus.bubble") }.tint(Look.accent)
+                            }
+                    }
+                } header: {
+                    Text(L("Репозитории в ~/work"))
+                } footer: {
+                    Text(L("У каждого репозитория своя сессия tmux с Claude: она живёт на сервере, пока телефон заблокирован или без сети. Смахните влево или удерживайте — новая беседа."))
+                }
+            } else if pi.connected && !pi.missing {
+                Section { HStack { ProgressView(); Text(L("Читаю список…")).foregroundStyle(.secondary) } }
+            } else if !pi.connected && term.state != .open {
+                Section { Text(L("Сначала вход на сервер: он идёт на вкладке «Терминал».")).foregroundStyle(.secondary) }
+            }
+        }
+        .refreshable { pi.refresh() }
+    }
+
+    /// The phone's tmux goes to the repo's session (made if needed); outside tmux the shell attaches to it
+    private func open(_ repo: String, new: Bool) {
+        tab = .terminal
+        pi.run(["go", repo] + (new ? ["--new"] : [])) { out in
+            if out.hasPrefix("noclient") {
+                term.send(PiLink.lb + " attach " + PiLink.quote(repo) + (new ? " --new" : "") + "\r")
+            }
+        }
+    }
+}
+
+private struct RepoRow: View {
+    let repo: PiStatus.Repo
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: repo.name).font(.body.weight(.semibold)).foregroundStyle(.primary)
+                Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let st = Look.state(repo.state) {
+                Text(st.0).font(.footnote.weight(.semibold)).foregroundStyle(st.1)
+            } else {
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var detail: String {
+        var p: [String] = []
+        if let b = repo.branch, !b.isEmpty { p.append(b + (repo.dirty == true ? " •" : "")) }
+        if let n = repo.agents, n > 1 { p.append(String(n) + " " + L("агента")) }
+        if let a = Look.ago(repo.activity) { p.append(a) } else if repo.session == nil { p.append(L("нет сессии")) }
+        return p.joined(separator: " · ")
+    }
+}
+
+// MARK: - «Терминал»: agents, answers, keys
+
+private struct TerminalTab: View {
+    @ObservedObject var pi: PiLink
+    @ObservedObject var term: TerminalSession
+    @Binding var password: String
+    @Binding var save: Bool
+    let go: () -> Void
+    @State private var answered: Int?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let cur = pi.status?.current { agents(cur) }
+            TerminalCanvas(session: term, password: $password, save: $save, go: go)
+            if let w = asking, answered != w.index { ask(w) }
+            keys
+        }
+        .background(Color(white: 0.07))
+        .onChange(of: asking?.index) { _ in answered = nil }
+    }
+
+    /// The window on screen waits for a permission
+    private var asking: PiStatus.Window? {
+        pi.status?.current?.windows.first { $0.active && $0.state == "waiting" && $0.kind == "permission" }
+    }
+
+    private func agents(_ cur: PiStatus.Current) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(cur.windows) { w in
+                    Button { pi.run(["window", cur.session, String(w.index)]) } label: {
+                        HStack(spacing: 4) {
+                            Text(verbatim: w.name)
+                            switch w.state {
+                            case "waiting": Circle().fill(Look.soft).frame(width: 7, height: 7)
+                            case "working": Circle().fill(Look.ok).frame(width: 7, height: 7)
+                            case "done": Image(systemName: "checkmark").font(.caption2)
+                            default: EmptyView()
+                            }
+                        }
+                        .font(.footnote.weight(w.active ? .semibold : .regular))
+                        .foregroundStyle(w.state == "waiting" ? Look.soft : (w.active ? .white : .secondary))
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Color(white: w.active ? 0.2 : 0.12), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+                Button { pi.run(["agent", cur.session]) } label: {
+                    Image(systemName: "plus").font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .accessibilityLabel(L("Новый агент"))
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+        }
+    }
+
+    /// Claude Code's permission menu takes the number of the answer
+    private func ask(_ w: PiStatus.Window) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: (w.message?.isEmpty == false ? w.message! : L("Claude спрашивает разрешение")))
+                .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+            HStack(spacing: 8) {
+                answer("1", L("Да"), main: true, w)
+                answer("2", L("Всегда"), main: false, w)
+                answer("3", L("Нет"), main: false, w)
+            }
+        }
+        .padding(12)
+        .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 10).padding(.top, 8)
+    }
+
+    private func answer(_ key: String, _ title: String, main: Bool, _ w: PiStatus.Window) -> some View {
+        Button {
+            term.send(key)
+            answered = w.index
+        } label: {
+            Text(key + " " + title).font(.body.weight(main ? .semibold : .regular))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(main ? Look.accent : Color(white: 0.22), in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(.white)
+        }
+    }
+
+    private var keys: some View {
+        HStack(spacing: 5) {
+            key("esc", "\u{1b}", accent: true)
+            key("⇧tab", "\u{1b}[Z")
+            key("⌃J", "\n")
+            key("↑", "\u{1b}[A")
+            key("↓", "\u{1b}[B")
+            Menu {
+                ForEach(["/clear", "/compact", "/resume", "/model", "/cost", "/agents"], id: \.self) { c in
+                    Button(c) { term.send(c) }
+                }
+            } label: { keyLabel("/", accent: false) }
+            key("⌃C", "\u{03}")
+            Button { if let t = UIPasteboard.general.string { term.send(t) } } label: {
+                keyLabel("⎘", accent: false)
+            }
+            .accessibilityLabel(L("Вставить"))
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(Color(white: 0.1))
+    }
+
+    private func key(_ title: String, _ bytes: String, accent: Bool = false) -> some View {
+        Button { term.send(bytes) } label: { keyLabel(title, accent: accent) }
+    }
+
+    private func keyLabel(_ title: String, accent: Bool) -> some View {
+        Text(verbatim: title)
+            .font(.system(size: 14, design: .monospaced))
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(accent ? Look.accent : Color(white: 0.2), in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.white)
+    }
+}
+
+// MARK: - «Админ Pi»: the machine
+
+private struct AdminTab: View {
+    @ObservedObject var pi: PiLink
+    @State private var confirm: Action?
+    @State private var output: String?
+
+    enum Action: Identifiable {
+        case restart(PiStatus.Service), update, backup, reboot, setup
+        var id: String {
+            switch self {
+            case .restart(let s): return "restart " + s.unit
+            case .update: return "update"
+            case .backup: return "backup"
+            case .reboot: return "reboot"
+            case .setup: return "setup"
+            }
+        }
+    }
+
+    var body: some View {
+        List {
+            Section { PiBanner(pi: pi).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
+            if let s = pi.status {
+                Section {
+                    HStack {
+                        figure(s.machine.temp.map { String(format: "%.0f°", $0) }, L("процессор"))
+                        figure(memory(s.machine), L("память"))
+                        figure(s.machine.disk.map { String($0) + " %" }, L("диск"))
+                    }
+                } footer: {
+                    if let u = s.machine.uptime { Text(L("Работает без перезагрузки:") + " " + days(u)) }
+                }
+                Section(L("Службы")) {
+                    if s.services.isEmpty { Text(L("Список пуст: ~/.config/litebro/services")).foregroundStyle(.secondary) }
+                    ForEach(s.services) { v in
+                        Button { confirm = .restart(v) } label: {
+                            HStack {
+                                Text(verbatim: v.title).foregroundStyle(.primary)
+                                Spacer()
+                                Text(v.state == "active" ? L("работает") : L("перезапустить"))
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(v.state == "active" ? Look.ok : Look.soft)
+                            }
+                        }
+                    }
+                }
+                Section {
+                    HStack(spacing: 8) {
+                        action(L("Обновить"), "arrow.down.circle") { confirm = .update }
+                        action(L("Бэкап"), "externaldrive") { confirm = .backup }
+                        action(L("Перезагрузка"), "power") { confirm = .reboot }
+                    }
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                } footer: {
+                    if let j = s.job { Text(job(j)) }
+                }
+                Section {
+                    if s.secrets.isEmpty { Text(L("Пока пусто")).foregroundStyle(.secondary) }
+                    ForEach(s.secrets, id: \.self) { n in
+                        HStack {
+                            Text(verbatim: n).font(.system(.body, design: .monospaced))
+                            Spacer()
+                            Text(verbatim: "••••••").foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text(L("Сейф Claude · ~/.secrets"))
+                } footer: {
+                    Text(L("Пароли и токены Claude хранит сам, только в этой папке (права 700/600), и передаёт программам через with-secret, не показывая. Чтение папки самим Claude запрещено правилом. Значения сюда не приходят."))
+                }
+                Section {
+                    Text(L("Файлы, приложения, LiteBro, установка сборок — можно."))
+                    Text(L("Фото, видео, заметки и аудио — закрыто.")).foregroundStyle(Look.soft)
+                } header: {
+                    Text(L("iPhone"))
+                } footer: {
+                    Text(s.iphone == true ? L("Скилл iphone на сервере установлен.") : L("Скилла iphone на сервере нет."))
+                }
+                Section {
+                    Button { confirm = .setup } label: { Label(L("Обновить набор LiteBro на сервере"), systemImage: "wrench.and.screwdriver") }
+                } footer: {
+                    Text(L("Команда lb, хуки, правила ~/.claude/CLAUDE.md, агенты reviewer, researcher и ios-builder, скилл pi-admin, настройки tmux. Ваши правки агентов сохраняются."))
+                }
+            } else if pi.connected && !pi.missing {
+                Section { HStack { ProgressView(); Text(L("Читаю состояние…")).foregroundStyle(.secondary) } }
+            }
+        }
+        .refreshable { pi.refresh() }
+        .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+                            titleVisibility: .visible, presenting: confirm) { a in
+            Button(confirmButton(a), role: role(a)) { perform(a) }
+        } message: { a in Text(confirmMessage(a)) }
+        .alert(L("Сервер ответил"), isPresented: Binding(get: { output != nil }, set: { if !$0 { output = nil } })) {
+            Button(L("Готово")) { output = nil }
+        } message: { Text(verbatim: output ?? "") }
+    }
+
+    private var confirmTitle: String { L("Точно?") }
+
+    private func role(_ a: Action) -> ButtonRole? {
+        if case .reboot = a { return .destructive }
+        return nil
+    }
+
+    private func confirmButton(_ a: Action) -> String {
+        switch a {
+        case .restart: return L("Перезапустить")
+        case .update: return L("Обновить")
+        case .backup: return L("Сделать бэкап")
+        case .reboot: return L("Перезагрузить")
+        case .setup: return L("Обновить набор")
+        }
+    }
+
+    private func confirmMessage(_ a: Action) -> String {
+        switch a {
+        case .restart(let s): return L("Служба") + " " + s.title + " (" + s.unit + ")"
+        case .update: return L("Пакеты системы и Claude Code, в фоне. Займёт несколько минут.")
+        case .backup: return L("~/work и ~/.claude в ~/backups, хранятся 5 последних.")
+        case .reboot: return L("Сервер перезагрузится: терминал и Claude пропадут примерно на минуту, сессии tmux закроются.")
+        case .setup: return L("Набор LiteBro ставится заново поверх старого.")
+        }
+    }
+
+    private func perform(_ a: Action) {
+        let show: (String) -> Void = { out in
+            let t = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty && t != "started" && t != "active" { output = t }
+        }
+        switch a {
+        case .restart(let s): pi.run(["restart", s.unit], done: show)
+        case .update: pi.run(["job", "update"], done: show)
+        case .backup: pi.run(["job", "backup"], done: show)
+        case .reboot: pi.run(["reboot"])
+        case .setup: pi.install { output = $0.split(separator: "\n").suffix(6).joined(separator: "\n") }
+        }
+    }
+
+    private func figure(_ value: String?, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: value ?? "—").font(.title2.weight(.semibold))
+            Text(label).font(.footnote).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func action(_ title: String, _ icon: String, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                Text(title).font(.footnote)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64)
+            .background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 14))
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func memory(_ m: PiStatus.Machine) -> String? {
+        guard let u = m.memUsed, let t = m.memTotal, t > 0 else { return nil }
+        return String(format: "%.1f/%.0f", Double(u) / 1024, Double(t) / 1024) + " " + L("ГБ")
+    }
+
+    private func days(_ s: Int) -> String {
+        s >= 86400 ? String(s / 86400) + " " + L("дн") : String(s / 3600) + " " + L("ч")
+    }
+
+    private func job(_ j: PiStatus.Job) -> String {
+        let name = j.name == "update" ? L("Обновление") : L("Бэкап")
+        let state = j.state == "running" ? L("идёт") : j.state == "done" ? L("готово") : L("не удалось, журнал: ~/.cache/litebro/job.log")
+        return name + ": " + state + (Look.ago(j.at).map { " · " + $0 } ?? "")
+    }
+}

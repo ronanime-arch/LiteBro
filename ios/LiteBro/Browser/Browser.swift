@@ -14,6 +14,9 @@ final class Browser: NSObject, ObservableObject {
     @Published var listsState: String?
     /// The terminal to the computer (full screen), opened at a computer when it came from its QR code
     @Published var showTerminal = false
+    /// The «Claude» remote (ClaudeHub) for this saved server
+    @Published var showClaude = false
+    var claudeHost: UUID?
     var terminalPath: [UUID] = []
     private var listsBusy = false
 
@@ -327,6 +330,11 @@ final class Browser: NSObject, ObservableObject {
         UserDefaults.standard.set(on, forKey: Prefs.protectKey)
         objectWillChange.send()
         if on { refreshLists() }
+    }
+
+    func openClaude(at host: UUID) {
+        claudeHost = host
+        showClaude = true
     }
 
     func openTerminal(at host: UUID? = nil) {

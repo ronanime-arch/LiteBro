@@ -165,6 +165,10 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
     private var connection: SSHConnection?
     private(set) var host: SSHHost
     private var usedPassword: String?
+    /// How it signed in: the «Claude» remote opens its second connection (for `lb`) the same way, without a second Face ID
+    private(set) var auth: [SSHConnection.Auth]?
+    /// Typed after the sign-in instead of the host's own command (the «Claude» remote: `lb attach`)
+    var startCommand: String?
 
     init(host: SSHHost) {
         self.host = host
@@ -206,6 +210,7 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
 
     private func connect(_ auth: [SSHConnection.Auth]) {
         state = .connecting
+        self.auth = auth
         let c = SSHConnection()
         connection = c
         // Bytes come on the NIO thread; SwiftTerm touches UIKit, so it is fed on the main thread (in order)
@@ -217,7 +222,7 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
                 guard let self else { return }
                 self.state = .open
                 _ = self.view.becomeFirstResponder()
-                if let cmd = self.host.startCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+                if let cmd = (self.startCommand ?? self.host.startCommand)?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
                     self.send(cmd + "\r")
                 }
             }
@@ -325,14 +330,12 @@ private struct TerminalHost: UIViewRepresentable {
     func updateUIView(_ v: SwiftTerm.TerminalView, context: Context) {}
 }
 
-struct TerminalScreen: View {
-    @StateObject private var session: TerminalSession
-    @State private var password = ""
-    @State private var save = true
-
-    init(host: SSHHost) {
-        _session = StateObject(wrappedValue: TerminalSession(host: host))
-    }
+/// The terminal itself, with the sign-in form and the connection's state over it
+struct TerminalCanvas: View {
+    @ObservedObject var session: TerminalSession
+    @Binding var password: String
+    @Binding var save: Bool
+    let go: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -377,6 +380,20 @@ struct TerminalScreen: View {
                 }
             }
         }
+    }
+}
+
+struct TerminalScreen: View {
+    @StateObject private var session: TerminalSession
+    @State private var password = ""
+    @State private var save = true
+
+    init(host: SSHHost) {
+        _session = StateObject(wrappedValue: TerminalSession(host: host))
+    }
+
+    var body: some View {
+        TerminalCanvas(session: session, password: $password, save: $save, go: go)
         .background(Color(white: 0.07))
         .navigationTitle(session.host.name)
         .navigationBarTitleDisplayMode(.inline)

@@ -68,12 +68,12 @@ struct ClaudeButton: View {
         Group {
             if hosts.count > 1 {
                 Menu {
-                    ForEach(hosts) { h in Button(h.name) { browser.openTerminal(at: h.id) } }
+                    ForEach(hosts) { h in Button(h.name) { browser.openClaude(at: h.id) } }
                     Button { adding = Self.blank } label: { Label(L("Добавить сервер"), systemImage: "plus") }
                 } label: { label }
             } else {
                 Button {
-                    if let h = hosts.first { browser.openTerminal(at: h.id) } else { adding = Self.blank }
+                    if let h = hosts.first { browser.openClaude(at: h.id) } else { adding = Self.blank }
                 } label: { label }
             }
         }
@@ -186,7 +186,7 @@ private struct ClaudeSetup: View {
                         SSHStore.shared.upsert(host)
                         dismiss()
                         let id = host.id
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { browser.openTerminal(at: id) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { browser.openClaude(at: id) }
                     }
                     .disabled(host.host.trimmingCharacters(in: .whitespaces).isEmpty || host.user.trimmingCharacters(in: .whitespaces).isEmpty)
                 }

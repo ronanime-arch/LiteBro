@@ -459,7 +459,7 @@ _ — консоль проекта.	_ — project console.
 10–100 КБ	10–100 KB
 1–10 КБ	1–10 KB
 Ctrl+C с выделением	Ctrl+C with a selection
-Ctrl+V, правый клик	Ctrl+V, right-click
+Ctrl+V, Shift+Insert, правый клик	Ctrl+V, Shift+Insert, right-click
 Ctrl+Плюс, Ctrl+Минус, Ctrl+0	Ctrl+Plus, Ctrl+Minus, Ctrl+0
 Ctrl+клик, колёсико по терминалу, журналу, «Для разработчика»,	Ctrl+click, middle click on the terminal, log, “For developers”,
 Ctrl+клик, средний клик	Ctrl+click, middle click

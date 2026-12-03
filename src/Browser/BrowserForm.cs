@@ -3575,6 +3575,7 @@ sealed partial class BrowserForm : Form
         ["storage"] = new[] { "storage" }, ["permsOpen"] = new[] { "dev" }, ["setting"] = new[] { "dev" }, ["adBlockOpen"] = new[] { "dev" }, ["scriptsOpen"] = new[] { "dev" },
         ["updateCheck"] = new[] { "dev" }, ["updateInstall"] = new[] { "dev" }, ["claudeConnect"] = new[] { "dev" },
         ["termStart"] = new[] { "term" }, ["termIn"] = new[] { "term" }, ["termSize"] = new[] { "term" },
+        ["termCopy"] = new[] { "term" }, ["termPaste"] = new[] { "term" },
         ["openLink"] = new[] { "term", "console" },
         ["profileOpen"] = new[] { "console" }, ["site"] = new[] { "profile" }, ["siteClear"] = new[] { "profile" },
         ["sitePerms"] = new[] { "profile" }, ["siteJournal"] = new[] { "profile" },
@@ -3795,6 +3796,16 @@ sealed partial class BrowserForm : Form
                 break;
             case "termSize":
                 tab.Term?.Resize(Number("cols"), Number("rows"));
+                break;
+            // The clipboard through the browser: the page's navigator.clipboard.readText needs a permission the engine does not give
+            case "termCopy" when Text("text") is { Length: > 0 } selected:
+                CopyText(selected);
+                break;
+            case "termPaste" when tab.Core is { } termCore && TermPage.Is(termCore.Source):
+                var clip = "";
+                try { if (Clipboard.ContainsText()) clip = Clipboard.GetText(); }
+                catch (ExternalException) { } // another program holds the clipboard
+                termCore.PostWebMessageAsJson(ProjectStore.Json.Serialize(new Dictionary<string, object> { ["type"] = "termPaste", ["text"] = clip }));
                 break;
             case "openLink" when Text("url") is { } printed:
                 OpenPrintedLink(tab, printed);

@@ -93,6 +93,17 @@
     if (e.code === "KeyV") { paste(); e.preventDefault(); return false; }
     return true;
   });
+  // OSC 52 from programs (tmux selects with the mouse and sends the text this way): to the clipboard
+  term.parser.registerOscHandler(52, data => {
+    const b64 = data.slice(data.indexOf(";") + 1);
+    if (!b64 || b64 === "?") return true; // reading the clipboard is not given to programs
+    try {
+      const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      const text = new TextDecoder().decode(bytes);
+      if (text) post({ type: "termCopy", text });
+    } catch (e) { }
+    return true;
+  });
   // Right click: copy the selection, or paste
   document.addEventListener("contextmenu", e => {
     e.preventDefault();

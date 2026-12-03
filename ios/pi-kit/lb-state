@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Claude Code hook: what the agent in this tmux pane is doing, for LiteBro's «Claude» remote.
+Called as `lb-state <working|waiting|done>` with the hook's JSON on stdin; writes
+~/.cache/litebro/state/<pane> (no pane: not in tmux, nothing to do). Never prints, never fails."""
+import json, os, sys, time
+try:
+    pane = os.environ.get("TMUX_PANE", "").lstrip("%")
+    if pane.isdigit() and len(sys.argv) > 1:
+        try:
+            data = json.load(sys.stdin)
+        except ValueError:
+            data = {}
+        state = sys.argv[1]
+        msg = str(data.get("message") or "")
+        kind = str(data.get("notification_type") or "")
+        if state == "waiting":
+            # a permission prompt waits for an answer; «waiting for your input» means the turn is over
+            if kind == "permission_prompt" or "permission" in msg.lower():
+                kind = "permission"
+            else:
+                state = "done"
+        d = os.path.expanduser("~/.cache/litebro/state")
+        os.makedirs(d, exist_ok=True)
+        tmp = os.path.join(d, "." + pane)
+        with open(tmp, "w") as f:
+            json.dump({"state": state, "kind": kind, "message": msg[:300], "at": int(time.time()),
+                       "session": data.get("session_id", "")}, f)
+        os.replace(tmp, os.path.join(d, pane))
+except Exception:
+    pass

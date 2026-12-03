@@ -45,7 +45,8 @@ final class SSHConnection {
         group.shutdownGracefully { _ in }
     }
 
-    func connect(to h: SSHHost, auth: [Auth], cols: Int, rows: Int) {
+    /// `shell: false` only signs in (for `exec`): `onOpen` then comes right after the sign-in
+    func connect(to h: SSHHost, auth: [Auth], cols: Int, rows: Int, shell: Bool = true) {
         size = (max(cols, 20), max(rows, 5))
         let offers: [NIOSSHUserAuthenticationOffer.Offer] = auth.map { a in
             switch a {
@@ -56,7 +57,7 @@ final class SSHConnection {
         let user = h.user, expected = h.fingerprint
         let learned: (String) -> Void = { [weak self] fp in self?.onNewHostKey?(fp) }
         let events = ConnectionEvents(
-            authed: { [weak self] in self?.openShell() },
+            authed: { [weak self] in if shell { self?.openShell() } else { self?.onOpen?() } },
             failed: { [weak self] e, signedIn in self?.finish(Self.describe(e, signedIn: signedIn)) })
         let bootstrap = ClientBootstrap(group: group)
             .connectTimeout(.seconds(8))

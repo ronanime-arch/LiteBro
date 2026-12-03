@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""lb: the server side of LiteBro's «Claude» remote (iOS).
+
+The app runs it over an SSH exec channel (no terminal) to read the state and to act,
+and in the terminal to attach to a repository's tmux session with Claude Code.
+
+  lb status                 JSON: repos in ~/work, tmux sessions and windows with agent states,
+                            the machine, services, secret names (never values), the last job
+  lb attach [repo] [--new]  (in a terminal) tmux session of the repo with Claude, or the last one
+  lb go <repo> [--new]      switch the attached client to that repo's session (creates it)
+  lb window <session> <n>   select a window (agent) of a session
+  lb agent <session> [name] a new window with Claude in the session's folder
+  lb restart <unit>         restart a service listed in ~/.config/litebro/services
+  lb job update|backup      run in the background, state in lb status
+  lb reboot                 reboot the machine
+"""
+import json, os, re, shutil, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+WORK = os.environ.get("LB_WORK", os.path.join(HOME, "work"))
+CONF = os.path.join(HOME, ".config", "litebro")
+CACHE = os.path.join(HOME, ".cache", "litebro")
+STATE = os.path.join(CACHE, "state")
+SECRETS = os.path.join(HOME, ".secrets")
+KIT = 1
+CLAUDE = "claude --continue || claude; exec bash -l"
+
+
+def run(*cmd, check=False):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if check and p.returncode:
+        sys.exit(p.stderr.strip() or "failed")
+    return p.stdout
+
+
+def tmux(*a):
+    return run("tmux", *a) if shutil.which("tmux") else ""
+
+
+def name_of(repo):
+    """tmux session names can't hold . or :"""
+    return re.sub(r"[.:\s]", "_", repo)
+
+
+def repo_dir(repo):
+    if not repo or "/" in repo or repo.startswith("."):
+        sys.exit("bad repo name")
+    d = os.path.join(WORK, repo)
+    if not os.path.isdir(d):
+        sys.exit("no such repo: " + repo)
+    return d
+
+
+def repos():
+    out = []
+    try:
+        names = sorted(os.listdir(WORK), key=str.lower)
+    except OSError:
+        return out
+    for n in names:
+        d = os.path.join(WORK, n)
+        if n.startswith(".") or not os.path.isdir(d):
+            continue
+        git = os.path.isdir(os.path.join(d, ".git"))
+        r = {"name": n, "git": git}
+        if git:
+            r["branch"] = run("git", "-C", d, "rev-parse", "--abbrev-ref", "HEAD").strip()
+            r["dirty"] = bool(run("git", "-C", d, "status", "--porcelain", "-uno").strip())
+        out.append(r)
+    return out
+
+
+def states():
+    """pane id -> state written by the Claude Code hooks"""
+    res = {}
+    try:
+        files = os.listdir(STATE)
+    except OSError:
+        return res
+    for f in files:
+        try:
+            with open(os.path.join(STATE, f)) as h:
+                s = json.load(h)
+            res["%" + f] = s
+        except (OSError, ValueError):
+            pass
+    return res
+
+
+def sessions():
+    fmt = "#{session_name}\t#{session_path}\t#{session_activity}\t#{session_attached}"
+    out = []
+    for line in tmux("list-sessions", "-F", fmt).splitlines():
+        p = line.split("\t")
+        if len(p) == 4:
+            out.append({"name": p[0], "path": p[1], "activity": int(p[2] or 0), "attached": p[3] != "0"})
+    return out
+
+
+def windows(session, st):
+    fmt = "#{window_index}\t#{window_name}\t#{window_active}\t#{pane_id}\t#{pane_current_command}"
+    out = []
+    for line in tmux("list-windows", "-t", "=" + session, "-F", fmt).splitlines():
+        p = line.split("\t")
+        if len(p) != 5:
+            continue
+        w = {"index": int(p[0]), "name": p[1], "active": p[2] == "1", "command": p[4]}
+        s = st.get(p[3])
+        if s:
+            w["state"] = s.get("state")
+            w["kind"] = s.get("kind")
+            w["message"] = s.get("message", "")[:200]
+            w["at"] = s.get("at")
+        out.append(w)
+    return out
+
+
+def phone_tty():
+    """the terminal `lb attach` last ran in: the phone's, so `lb go` moves the phone and not the PC"""
+    try:
+        with open(os.path.join(CACHE, "client")) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def clients():
+    """tty -> session of each attached tmux client"""
+    res = {}
+    for line in tmux("list-clients", "-F", "#{client_tty}\t#{session_name}").splitlines():
+        p = line.split("\t")
+        if len(p) == 2:
+            res[p[0]] = p[1]
+    return res
+
+
+def current(ss):
+    """the session the phone shows, else the most recently used session"""
+    s = clients().get(phone_tty())
+    if s:
+        return s
+    return max(ss, key=lambda s: s["activity"])["name"] if ss else None
+
+
+def machine():
+    m = {"host": os.uname().nodename}
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            m["temp"] = round(int(f.read()) / 1000, 1)
+    except (OSError, ValueError):
+        pass
+    try:
+        info = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k] = int(v.split()[0])
+        m["memTotal"] = info["MemTotal"] // 1024
+        m["memUsed"] = (info["MemTotal"] - info.get("MemAvailable", 0)) // 1024
+    except (OSError, KeyError, ValueError):
+        pass
+    try:
+        d = shutil.disk_usage(HOME)
+        m["disk"] = round(d.used * 100 / d.total)
+    except OSError:
+        pass
+    try:
+        with open("/proc/uptime") as f:
+            m["uptime"] = int(float(f.read().split()[0]))
+        m["load"] = os.getloadavg()[0]
+    except (OSError, ValueError):
+        pass
+    return m
+
+
+def service_list():
+    """~/.config/litebro/services: «Title<TAB>unit» per line; unit is a systemd unit"""
+    out = []
+    try:
+        with open(os.path.join(CONF, "services")) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                t, _, u = line.partition("\t")
+                u = (u or t).strip()
+                if re.fullmatch(r"[\w@.\-]+", u):
+                    out.append((t.strip(), u))
+    except OSError:
+        pass
+    return out
+
+
+def services():
+    res = []
+    for t, u in service_list():
+        a = run("systemctl", "is-active", u).strip()
+        res.append({"title": t, "unit": u, "state": a or "unknown"})
+    return res
+
+
+def secret_names():
+    try:
+        return sorted(f for f in os.listdir(SECRETS) if not f.startswith("."))
+    except OSError:
+        return []
+
+
+def job():
+    try:
+        with open(os.path.join(CACHE, "job.json")) as f:
+            j = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if j.get("state") == "running":
+        try:
+            os.kill(j.get("pid", 0), 0)
+        except OSError:
+            j["state"] = "done" if os.path.exists(os.path.join(CACHE, "job.ok")) else "failed"
+    return j
+
+
+def prune(st):
+    """forget the states of panes that are gone (closed windows, tmux restarted after a reboot)"""
+    live = set(tmux("list-panes", "-a", "-F", "#{pane_id}").split())
+    for pane in list(st):
+        if pane not in live:
+            st.pop(pane)
+            try:
+                os.remove(os.path.join(STATE, pane[1:]))
+            except OSError:
+                pass
+
+
+def status():
+    st = states()
+    prune(st)
+    ss = sessions()
+    by_path = {}
+    for s in ss:
+        by_path.setdefault(os.path.realpath(s["path"]), s)
+    rs = repos()
+    for r in rs:
+        s = by_path.get(os.path.realpath(os.path.join(WORK, r["name"])))
+        if s:
+            r["session"] = s["name"]
+            r["activity"] = s["activity"]
+            ws = windows(s["name"], st)
+            r["agents"] = len(ws)
+            order = ["waiting", "working", "done"]
+            got = [w.get("state") for w in ws if w.get("state") in order]
+            if got:
+                r["state"] = min(got, key=order.index)
+    cur = current(ss)
+    out = {
+        "kit": KIT, "time": int(time.time()), "machine": machine(), "repos": rs,
+        "sessions": [s["name"] for s in ss], "services": services(),
+        "secrets": secret_names(), "job": job(),
+        "iphone": os.path.isdir(os.path.join(HOME, ".claude", "skills", "iphone")),
+    }
+    if cur:
+        out["current"] = {"session": cur, "windows": windows(cur, st)}
+        path = next((s["path"] for s in ss if s["name"] == cur), "")
+        if os.path.dirname(os.path.realpath(path)) == os.path.realpath(WORK):
+            out["current"]["repo"] = os.path.basename(path)
+    print(json.dumps(out, ensure_ascii=False))
+
+
+def ensure(repo, new=False):
+    """the repo's session with Claude in the window «main»; --new: a new window with a fresh conversation"""
+    d = repo_dir(repo)
+    s = name_of(repo)
+    if subprocess.call(["tmux", "has-session", "-t", "=" + s], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+        cmd = "claude; exec bash -l" if new else CLAUDE
+        run("tmux", "new-session", "-d", "-s", s, "-c", d, "-n", "main", cmd, check=True)
+    elif new:
+        run("tmux", "new-window", "-t", "=" + s + ":", "-c", d, "-n", "new", "claude; exec bash -l", check=True)
+    return s
+
+
+def attach(args):
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        with open(os.path.join(CACHE, "client"), "w") as f:
+            f.write(os.ttyname(0))
+    except OSError:
+        pass
+    new = "--new" in args
+    args = [a for a in args if a != "--new"]
+    if args:
+        s = ensure(args[0], new)
+    else:
+        ss = sessions()
+        if ss:
+            s = max(ss, key=lambda x: x["activity"])["name"]
+        else:
+            os.makedirs(WORK, exist_ok=True)
+            os.execvp("tmux", ["tmux", "new-session", "-A", "-s", "claude", "-c", WORK, "-n", "main", CLAUDE])
+    if os.environ.get("TMUX"):
+        os.execvp("tmux", ["tmux", "switch-client", "-t", "=" + s])
+    os.execvp("tmux", ["tmux", "attach-session", "-t", "=" + s])
+
+
+def go(args):
+    new = "--new" in args
+    args = [a for a in args if a != "--new"]
+    if not args:
+        sys.exit("lb go <repo>")
+    s = ensure(args[0], new)
+    tty = phone_tty()
+    if tty and tty in clients():
+        run("tmux", "switch-client", "-c", tty, "-t", "=" + s, check=True)
+        print("switched " + s)
+    else:
+        # the phone is not in tmux now: the app types `lb attach <repo>` into its shell
+        print("noclient " + s)
+
+
+def window(args):
+    if len(args) != 2 or not args[1].isdigit():
+        sys.exit("lb window <session> <index>")
+    run("tmux", "select-window", "-t", "=" + args[0] + ":" + args[1], check=True)
+
+
+def agent(args):
+    if not args:
+        sys.exit("lb agent <session> [name]")
+    s = args[0]
+    path = run("tmux", "display-message", "-p", "-t", "=" + s + ":", "#{session_path}").strip() or WORK
+    n = args[1] if len(args) > 1 else "agent%d" % (len(windows(s, {})) + 1)
+    if not re.fullmatch(r"[\w\-]{1,20}", n):
+        sys.exit("bad name")
+    run("tmux", "new-window", "-t", "=" + s + ":", "-c", path, "-n", n, "claude; exec bash -l", check=True)
+
+
+def restart(args):
+    units = {u for _, u in service_list()}
+    if len(args) != 1 or args[0] not in units:
+        sys.exit("not in ~/.config/litebro/services")
+    run("sudo", "-n", "systemctl", "restart", args[0], check=True)
+    print(run("systemctl", "is-active", args[0]).strip())
+
+
+JOBS = {
+    "update": "sudo -n apt-get update && sudo -n DEBIAN_FRONTEND=noninteractive apt-get -y upgrade"
+              " && (command -v claude >/dev/null && claude update || true)",
+    "backup": 'mkdir -p ~/backups && f=~/backups/work-$(date +%Y%m%d-%H%M).tar.gz'
+              ' && tar --exclude=node_modules --exclude=.venv --exclude=build -czf "$f" -C ~ work .claude'
+              ' && ls -1t ~/backups/work-*.tar.gz | tail -n +6 | xargs -r rm -f && echo "$f"',
+}
+
+
+def start_job(args):
+    if len(args) != 1 or args[0] not in JOBS:
+        sys.exit("lb job update|backup")
+    j = job()
+    if j and j.get("state") == "running":
+        sys.exit("busy: " + j.get("name", ""))
+    os.makedirs(CACHE, exist_ok=True)
+    ok = os.path.join(CACHE, "job.ok")
+    if os.path.exists(ok):
+        os.remove(ok)
+    log = os.path.join(CACHE, "job.log")
+    sh = "(%s) >%s 2>&1 && touch %s" % (JOBS[args[0]], log, ok)
+    p = subprocess.Popen(["bash", "-c", sh], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    with open(os.path.join(CACHE, "job.json"), "w") as f:
+        json.dump({"name": args[0], "state": "running", "pid": p.pid, "at": int(time.time()), "log": log}, f)
+    print("started")
+
+
+def reboot(_):
+    subprocess.Popen(["bash", "-c", "sleep 2; sudo -n systemctl reboot"], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("rebooting")
+
+
+def main():
+    cmds = {"status": lambda a: status(), "attach": attach, "go": go, "window": window, "agent": agent,
+            "restart": restart, "job": start_job, "reboot": reboot}
+    a = sys.argv[1:]
+    if not a or a[0] not in cmds:
+        print(__doc__)
+        sys.exit(2)
+    cmds[a[0]](a[1:])
+
+
+if __name__ == "__main__":
+    main()

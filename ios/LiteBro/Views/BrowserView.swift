@@ -16,6 +16,11 @@ struct BrowserView: View {
             }
         }
         .fullScreenCover(isPresented: $browser.showTerminal) { TerminalHome(path: browser.terminalPath) }
+        .fullScreenCover(isPresented: $browser.showClaude) {
+            if let id = browser.claudeHost, let h = SSHStore.shared.hosts.first(where: { $0.id == id }) {
+                ClaudeHub(host: h)
+            }
+        }
     }
 }
 

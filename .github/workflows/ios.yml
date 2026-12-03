@@ -28,6 +28,12 @@ jobs:
       - name: Tools
         run: brew install xcodegen ldid
 
+      - name: Pi kit is embedded
+        run: |
+          # ios/pi-kit is built into LiteBro/Terminal/PiKit.swift: edited without build.py, the app would install the old kit
+          python3 ios/pi-kit/build.py
+          git diff --exit-code ios/pi-kit/install.sh ios/LiteBro/Terminal/PiKit.swift
+
       - name: Project
         working-directory: ios
         run: |

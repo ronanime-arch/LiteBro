@@ -3,7 +3,7 @@
 /// The server side of the «Claude» remote: `lb`, the Claude Code hooks, rules, agents and skills,
 /// tmux settings. Run once over SSH by «Настроить Pi» (exec channel, no terminal); safe to repeat.
 enum PiKit {
-    static let version = 1
+    static let version = 2
     static let installer = #"""
 #!/usr/bin/env bash
 # LiteBro remote kit for the server where Claude Code runs (Raspberry Pi, Linux, Termux).
@@ -463,6 +463,8 @@ set -g allow-passthrough on
 set -g focus-events on
 set -s extended-keys on
 set -as terminal-features 'xterm*:extkeys'
+# A mouse selection goes to the phone's or PC's clipboard (OSC 52), not only to tmux
+set -as terminal-features 'xterm*:clipboard'
 set -g default-terminal "tmux-256color"
 set -g aggressive-resize on
 set -g status-style "bg=colour236,fg=colour250"
@@ -527,6 +529,6 @@ L
 fi
 
 case ":$PATH:" in *":$B:"*) ;; *) grep -q 'litebro-path' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH" # litebro-path' >> "$HOME/.bashrc" ;; esac
-"$B/lb" status >/dev/null && say "litebro-kit-ok 1" || say "lb status failed"
+"$B/lb" status >/dev/null && say "litebro-kit-ok 2" || say "lb status failed"
 """#
 }

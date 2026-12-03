@@ -55,3 +55,7 @@ jobs:
             gh release create $tag dist/LiteBro-Setup.zip --target $env:GITHUB_SHA --title "LiteBro $version" --generate-notes
           }
           if ($LASTEXITCODE) { exit 1 }
+          # The build of main is always the latest: GitHub picks the newest created release, and a tag made
+          # earlier with the same number (1.9.104, 1.9.105) left the download link and the updates on an older one
+          gh release edit $tag --latest
+          if ($LASTEXITCODE) { exit 1 }

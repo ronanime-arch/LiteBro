@@ -56,6 +56,7 @@
     const m = e.data;
     if (!m || typeof m !== "object") return;
     if (m.type === "termOut") term.write(m.data);
+    else if (m.type === "termPaste") { if (m.text) term.paste(m.text); term.focus(); }
     else if (m.type === "termExit") {
       ended = true;
       term.write("\r\n\x1b[90m[Процесс завершён. Enter — запустить снова]\x1b[0m\r\n");
@@ -72,22 +73,24 @@
   term.onResize(s => post({ type: "termSize", cols: s.cols, rows: s.rows }));
   term.onTitleChange(t => { document.title = t || "Терминал"; });
 
+  // The clipboard goes through the browser: the engine does not let this page read it
   const copy = () => {
     const s = term.getSelection();
     if (!s) return false;
-    navigator.clipboard.writeText(s).catch(() => {});
+    post({ type: "termCopy", text: s });
     term.clearSelection();
     return true;
   };
-  const paste = () => navigator.clipboard.readText().then(t => { if (t) term.paste(t); }).catch(() => {});
+  const paste = () => post({ type: "termPaste" });
 
-  // As in Windows Terminal: Ctrl+C copies a selection (else it stops the command), Ctrl+V pastes
+  // As in Windows Terminal: Ctrl+C copies a selection (else it stops the command), Ctrl+V pastes.
+  // By the key's place (code), not its letter: on the Russian layout e.key is "с" and "м"
   term.attachCustomKeyEventHandler(e => {
-    if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return true;
-    const k = e.key.toLowerCase();
-    if (k === "c" && (e.shiftKey || term.hasSelection())) { copy(); e.preventDefault(); return false; }
-    // The browser's own paste event reaches xterm
-    if (k === "v") return false;
+    if (e.type !== "keydown") return true;
+    if (e.shiftKey && !e.ctrlKey && !e.altKey && e.code === "Insert") { paste(); e.preventDefault(); return false; }
+    if (!e.ctrlKey || e.altKey) return true;
+    if (e.code === "KeyC" && (e.shiftKey || term.hasSelection())) { copy(); e.preventDefault(); return false; }
+    if (e.code === "KeyV") { paste(); e.preventDefault(); return false; }
     return true;
   });
   // Right click: copy the selection, or paste

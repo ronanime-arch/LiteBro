@@ -58,6 +58,13 @@ static class Emulation
 
     public static Device? Find(string key) => Array.Find(Devices, d => d.Key == key);
 
+    /// <summary>How much a device's screen is shrunk to fit the room (CSS pixels): at most 1.</summary>
+    public static double Fit(Device device, Size room)
+    {
+        double fit = Math.Min(1, Math.Min(room.Width / (double)device.Width, room.Height / (double)device.Height));
+        return fit > 0 ? fit : 1;
+    }
+
     static string N(double d) => d.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
@@ -71,8 +78,7 @@ static class Emulation
         {
             if (device != null)
             {
-                double fit = Math.Min(1, Math.Min(room.Width / (double)device.Width, room.Height / (double)device.Height));
-                if (fit <= 0) fit = 1;
+                double fit = Fit(device, room);
                 await core.CallDevToolsProtocolMethodAsync("Emulation.setDeviceMetricsOverride",
                     $"{{\"width\":{device.Width},\"height\":{device.Height},\"deviceScaleFactor\":{N(device.Scale)},\"mobile\":{(device.Mobile ? "true" : "false")}," +
                     $"\"screenWidth\":{device.Width},\"screenHeight\":{device.Height},\"scale\":{N(fit)}}}");

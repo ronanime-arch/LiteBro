@@ -215,6 +215,7 @@ sealed partial class BrowserForm : Form
                 if (tab.Device != null && tab.Core is { } core) _ = Emulation.ApplyAsync(core, tab.Device, tab.Speed, RoomOf(tab), tab.NoCache);
         };
         host.Resize += (_, _) => LayoutPanes();
+        host.Paint += (_, e) => PaintEmulation(e);
         address.HandleCreated += (_, _) => Theme.ApplyEdit(address.Handle);
         ApplyTheme();
     }
@@ -516,7 +517,7 @@ sealed partial class BrowserForm : Form
     {
         var c = tab.Ctl!;
         ApplyTheme(c, tab.Profile);
-        c.Bounds = BoundsOf(tab);
+        c.Bounds = ViewOf(tab);
         // A click into the tab beside brings it forward: the toolbar follows it
         c.GotFocus += (_, _) =>
         {
@@ -524,6 +525,13 @@ sealed partial class BrowserForm : Form
             if (tab == Partner) FocusPane(tab);
         };
         c.ZoomFactor = zoom;
+        // An emulated screen is as large as the zoom makes it: its box and fit follow
+        c.ZoomFactorChanged += (_, _) =>
+        {
+            if (tab.Device == null || tab.Ctl != c) return;
+            PlaceView(tab);
+            _ = ApplyEmulationAsync(tab);
+        };
         c.AcceleratorKeyPressed += OnAcceleratorKeyPressed;
         var core = c.CoreWebView2;
         // A feature this browser does not use, with a per-page cost (autofill is in ApplyProfile)
@@ -809,6 +817,7 @@ sealed partial class BrowserForm : Form
             if (want == tab.Device) return;
             tab.Device = want;
             tab.DeviceBySite = bySite;
+            PlaceView(tab);
             await ApplyEmulationAsync(tab);
             ShowState(tab);
         };
@@ -1621,6 +1630,7 @@ sealed partial class BrowserForm : Form
         {
             copy.Device = tab.Device;
             copy.Speed = tab.Speed;
+            PlaceView(copy);
             _ = Emulation.ApplyAsync(core, copy.Device, copy.Speed, RoomOf(copy));
         }
         if (tab.ShowingInternalPage && tab.FailedUrl == null && tab.LastProject != null) OpenProject(copy, tab.LastProject, tab.LastLink);
@@ -1808,7 +1818,8 @@ sealed partial class BrowserForm : Form
             stripeRight.Bounds = new Rectangle(right.X, 0, right.Width, StripeHeight);
         }
         foreach (var tab in OnScreen)
-            if (tab.Ctl is { } c) c.Bounds = BoundsOf(tab);
+            if (tab.Ctl is { } c) c.Bounds = ViewOf(tab);
+        host.Invalidate();
         // An emulated screen is fitted to the room anew once the resizing stops
         if (OnScreen.Any(t => t.Device != null))
         {
@@ -1822,9 +1833,64 @@ sealed partial class BrowserForm : Form
     /// <summary>The page's room in CSS pixels: what an emulated screen is shrunk to fit.</summary>
     Size RoomOf(Tab tab)
     {
-        var b = BoundsOf(tab);
-        double scale = DeviceDpi / 96.0 * (tab.Ctl?.ZoomFactor ?? 1);
+        var b = EmulatedRoom(tab);
+        double scale = PxPerCss(tab);
         return new Size((int)(b.Width / scale), (int)(b.Height / scale));
+    }
+
+    double PxPerCss(Tab tab) => host.DeviceDpi / 96.0 * (tab.Ctl?.ZoomFactor ?? 1);
+
+    /// <summary>Above an emulated screen: its name, size and scale.</summary>
+    int CaptionHeight => host.DeviceDpi * 26 / 96;
+
+    /// <summary>The tab's place without the caption line an emulated screen has above it.</summary>
+    Rectangle EmulatedRoom(Tab tab)
+    {
+        var b = BoundsOf(tab);
+        if (tab.Device == null) return b;
+        int c = Math.Min(CaptionHeight, b.Height / 4);
+        return new Rectangle(b.X, b.Y + c, b.Width, b.Height - c);
+    }
+
+    /// <summary>
+    /// Where the tab's WebView goes: its whole place, or, with an emulated device, a box the size of the device's
+    /// screen (shrunk as Emulation.ApplyAsync shrinks it), centred under a caption. The engine draws an emulated
+    /// screen at the WebView's top left corner, so a full-size WebView left the rest empty, as if the page were cut
+    /// (bug of the user 2026-12-04: a forgotten Pixel 7 on a site looked like a broken page).
+    /// </summary>
+    Rectangle ViewOf(Tab tab)
+    {
+        if (tab.Device is not { } d) return BoundsOf(tab);
+        var room = EmulatedRoom(tab);
+        double px = Emulation.Fit(d, RoomOf(tab)) * PxPerCss(tab);
+        int w = Math.Min(room.Width, Math.Max(1, (int)Math.Ceiling(d.Width * px)));
+        int h = Math.Min(room.Height, Math.Max(1, (int)Math.Ceiling(d.Height * px)));
+        return new Rectangle(room.X + (room.Width - w) / 2, room.Y, w, h);
+    }
+
+    /// <summary>The tab's WebView to its place after its device changed.</summary>
+    void PlaceView(Tab tab)
+    {
+        if (tab.Ctl is { } c && OnScreen.Contains(tab)) c.Bounds = ViewOf(tab);
+        host.Invalidate();
+    }
+
+    /// <summary>The caption and frame of each emulated screen on view; the empty room around it is the page background.</summary>
+    void PaintEmulation(PaintEventArgs e)
+    {
+        foreach (var tab in OnScreen)
+        {
+            if (tab.Device is not { } d || tab.Ctl is not { } c || !c.IsVisible) continue;
+            var view = ViewOf(tab);
+            var room = BoundsOf(tab);
+            int fit = (int)Math.Round(Emulation.Fit(d, RoomOf(tab)) * 100);
+            var text = $"{d.Name} · {d.Width}×{d.Height}" + (fit < 100 ? $" · {fit} %" : "") + " · " + L.T("Инструменты → Устройство");
+            var caption = new Rectangle(room.X, room.Y, room.Width, view.Y - room.Y);
+            TextRenderer.DrawText(e.Graphics, text, Font, caption, Theme.Dim,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            using var pen = new Pen(Theme.Line);
+            e.Graphics.DrawRectangle(pen, view.X - 1, view.Y - 1, view.Width + 1, view.Height + 1);
+        }
     }
 
     /// <summary>A JSON document (an API's answer opened in a tab) is shown as a tree by jsonview.js.</summary>
@@ -2337,6 +2403,7 @@ sealed partial class BrowserForm : Form
         tab.DeviceBySite = false; // the user's own pick stays when the tab leaves the project
         tab.Speed = speed;
         ShowState(tab);
+        PlaceView(tab);
         if (tab.Core is not { } core) return;
         await Emulation.ApplyAsync(core, device, speed, RoomOf(tab), tab.NoCache);
         // Pages read the user agent and touch support once, as they load
@@ -2534,7 +2601,8 @@ sealed partial class BrowserForm : Form
             try { c.CoreWebView2.Resume(); }
             catch (Exception) { } // it resumes by itself once visible
         }
-        c.Bounds = BoundsOf(tab);
+        c.Bounds = ViewOf(tab);
+        host.Invalidate();
         c.CoreWebView2.MemoryUsageTargetLevel = inBackground
             ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
         c.IsVisible = !minimized;

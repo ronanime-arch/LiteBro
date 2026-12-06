@@ -29,6 +29,10 @@ $HelpText = @'
 iphone - the user's iPhone through LiteBro for iOS. Addresses come from the phone: LiteBro,
 menu "...", "Access from PC" (files: port 8080 or 8082-8089, screen: port 8081).
 
+  connect <key>                the key from the phone ("Full access for Claude", litebro-cloud:...): works the
+                               addresses out of it, finds the phone in this network, else goes through the cloud
+                               (--lan: only this network; --cloud: only the cloud; the cloud only in iphone.py).
+                               The key is kept: later "connect" alone finds the phone again
   connect <url> [<url>]        remember the files and/or screen address and check them
                                (or --files <url> --screen <url> to say which is which)
   status                       what answers now: files, taps, screen, the app's build
@@ -516,10 +520,11 @@ function Load-State {
         if (-not [System.IO.File]::Exists($StateFile)) { return $state }
         $got = From-Json ([System.IO.File]::ReadAllText($StateFile, $Utf8))
         if (-not $got.Ok) { return $state }
-        foreach ($k in @('files', 'screen')) {
+        foreach ($k in @('files', 'screen', 'code')) {
             $v = Field $got.Value $k
             if ($v -is [string] -and $v) { $state[$k] = $v }
         }
+        if ((Field $got.Value 'cloud') -eq $true) { $state['cloud'] = $true }
         $shot = Field $got.Value 'shot'
         if (Is-Object $shot) {
             $w = Number-Of (Field $shot 'w')
@@ -532,7 +537,8 @@ function Load-State {
 
 function Save-State($state) {
     $o = New-Object System.Collections.Specialized.OrderedDictionary
-    foreach ($k in @('files', 'screen')) { if ($state.ContainsKey($k)) { $o[$k] = $state[$k] } }
+    foreach ($k in @('files', 'screen', 'code')) { if ($state.ContainsKey($k)) { $o[$k] = $state[$k] } }
+    if ($state.ContainsKey('cloud')) { $o['cloud'] = [bool]$state['cloud'] }
     if ($state.ContainsKey('shot')) {
         $shot = New-Object System.Collections.Specialized.OrderedDictionary
         $shot['w'] = [int]$state['shot'].w
@@ -2868,6 +2874,7 @@ function Report($state, [bool]$asJson) {
         } else {
             $lines.Add('files   ' + $p.why)
             if ($code -eq 0) { $code = 4 }
+            if ($state.ContainsKey('code')) { $lines.Add('find    iphone connect (finds the phone again by the kept key: new IP, home or cloud)') }
         }
     } else {
         $lines.Add('files   not set')
@@ -2899,8 +2906,159 @@ function Full-Address([string]$url) {
     return 'http://' + $url
 }
 
+# --- the key: one code from the phone instead of the addresses ---
+
+$KeyPrefix = 'litebro-cloud:'
+$FilePorts = @(8080, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089)
+
+# @{ Relay; Key (32 bytes) } of litebro-cloud:<relay>/#<key>
+function Parse-Key([string]$code) {
+    $c = $code.Trim()
+    if (-not $c.StartsWith($KeyPrefix) -or -not $c.Contains('#')) { Fail 1 'not a key of LiteBro: it looks like litebro-cloud:https://ppng.io/#<key>' }
+    $cut = $c.LastIndexOf('#')
+    $relayPart = $c.Substring($KeyPrefix.Length, $cut - $KeyPrefix.Length).TrimEnd('/')
+    $k64 = $c.Substring($cut + 1).Replace('-', '+').Replace('_', '/')
+    while ($k64.Length % 4) { $k64 += '=' }
+    $raw = $null
+    try { $raw = [Convert]::FromBase64String($k64) } catch { $raw = $null }
+    if ($null -eq $raw -or $raw.Length -ne 32) { Fail 1 'the key is cut or changed: copy it again on the phone' }
+    return @{ Relay = $relayPart; Key = $raw }
+}
+
+# The secret of an address, as the phone makes it (ClaudeAccess.secret): 16 bytes of HMAC-SHA256, base64url
+function Secret-Of([byte[]]$keyBytes, [string]$label) {
+    $mac = New-Object System.Security.Cryptography.HMACSHA256 (, $keyBytes)
+    $full = $mac.ComputeHash([System.Text.Encoding]::ASCII.GetBytes($label))
+    $mac.Dispose()
+    $part = New-Object byte[] 16
+    [Array]::Copy($full, $part, 16)
+    return [Convert]::ToBase64String($part).Replace('+', '-').Replace('/', '_').TrimEnd('=')
+}
+
+# The private IPv4 addresses of this machine: the phone is looked for in their /24
+function Local-Networks {
+    $found = New-Object System.Collections.Generic.List[string]
+    foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+        foreach ($ua in $nic.GetIPProperties().UnicastAddresses) {
+            if ($ua.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
+            $b = $ua.Address.GetAddressBytes()
+            $isPrivate = ($b[0] -eq 10) -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -lt 32) -or ($b[0] -eq 192 -and $b[1] -eq 168)
+            $text = $ua.Address.ToString()
+            if ($isPrivate -and -not $found.Contains($text)) { $found.Add($text) }
+        }
+    }
+    return ,$found
+}
+
+function Answers-As-Files([string]$hostName, [int]$portNumber, [string]$token) {
+    $server = New-Server ('http://' + $hostName + ':' + $portNumber + '/' + $token + '/') 1.5
+    try {
+        $r = Send-Request $server 'GET' $server.Base $null $null 0 $null
+        return ($r.Status -eq 200)
+    } catch {
+        return $false
+    }
+}
+
+# Which of the hosts and ports take a connection: all tried at once, 0.6 s
+function Open-Ports($hostList, $portList) {
+    $tries = New-Object System.Collections.Generic.List[object]
+    foreach ($h in $hostList) {
+        foreach ($pn in $portList) {
+            $client = New-Object System.Net.Sockets.TcpClient
+            $task = $null
+            try { $task = $client.ConnectAsync([string]$h, [int]$pn) } catch { $task = $null }
+            $tries.Add(@{ Host = [string]$h; Port = [int]$pn; Client = $client; Task = $task })
+        }
+    }
+    $until = (Now) + 0.6
+    $opened = New-Object System.Collections.Generic.List[object]
+    foreach ($t in $tries) {
+        $left = [int][Math]::Max(0, ($until - (Now)) * 1000)
+        if ($t.Task) {
+            try { $null = $t.Task.Wait($left) } catch { }
+            if ($t.Task.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) { $opened.Add(@{ Host = $t.Host; Port = $t.Port }) }
+        }
+        try { $t.Client.Close() } catch { }
+    }
+    return ,$opened
+}
+
+# @{ Host; Port } of the phone's files in this network, or $null. The last host first, then every /24 around
+function Find-Phone([string]$token, [string]$hint) {
+    $scanList = @()
+    if ($env:LITEBRO_IPHONE_SCAN) { $scanList = @($env:LITEBRO_IPHONE_SCAN.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    foreach ($entry in $scanList) {
+        if ($entry.Contains(':')) {
+            $hp = $entry.Split(':')
+            if (Answers-As-Files $hp[0] ([int]$hp[1]) $token) { return @{ Host = $hp[0]; Port = [int]$hp[1] } }
+        }
+    }
+    $candidates = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in $scanList) { if (-not $entry.Contains(':')) { $candidates.Add($entry) } }
+    if (-not $env:LITEBRO_IPHONE_SCAN) {
+        if ($hint) {
+            foreach ($pn in $FilePorts) { if (Answers-As-Files $hint $pn $token) { return @{ Host = $hint; Port = $pn } } }
+        }
+        $mine = Local-Networks
+        foreach ($ip in $mine) {
+            $net = $ip.Substring(0, $ip.LastIndexOf('.'))
+            for ($i = 1; $i -lt 255; $i++) {
+                $one = $net + '.' + $i
+                if (-not $mine.Contains($one) -and -not $candidates.Contains($one)) { $candidates.Add($one) }
+            }
+        }
+    }
+    if ($candidates.Count -eq 0) { return $null }
+    foreach ($portSet in @(@(8080), @(8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089))) {
+        $opened = Open-Ports $candidates $portSet
+        foreach ($o in $opened) {
+            if (Answers-As-Files $o.Host $o.Port $token) { return @{ Host = $o.Host; Port = $o.Port } }
+        }
+    }
+    return $null
+}
+
+function Connect-By-Key([string]$code, $opt) {
+    $k = Parse-Key $code
+    $filesToken = Secret-Of $k.Key 'litebro files'
+    $screenToken = Secret-Of $k.Key 'litebro screen'
+    $old = Load-State
+    $hint = $null
+    if ($old.ContainsKey('files') -and -not $old.ContainsKey('cloud')) { $hint = (New-Server $old['files'] 0).Host }
+    $where = $null
+    if (-not $opt.ContainsKey('cloud')) { $where = Find-Phone $filesToken $hint }
+    $state = @{ code = $code.Trim() }
+    if ($where) {
+        $screenPort = 8081
+        if ($env:LITEBRO_IPHONE_SCREEN_PORT) { $screenPort = [int]$env:LITEBRO_IPHONE_SCREEN_PORT }
+        $state['files'] = 'http://' + $where.Host + ':' + $where.Port + '/' + $filesToken + '/'
+        $state['screen'] = 'http://' + $where.Host + ':' + $screenPort + '/' + $screenToken + '/'
+        Say ('found   ' + $where.Host + ' in this network')
+    } elseif ($opt.ContainsKey('lan')) {
+        Fail 2 'the phone is not found in this network: on the phone LiteBro, menu "...", "Access from PC", "Full access for Claude" (and LiteBro on the screen, the phone in the same Wi-Fi)'
+    } else {
+        # The cloud bridge (iphone-cloud.py) is for sessions in the cloud (Linux); a computer at home sees the phone itself
+        Fail 2 'the phone is not found in this network: on the phone LiteBro, menu "...", "Access from PC", "Full access for Claude" (and LiteBro on the screen, the phone in the same Wi-Fi as this computer). From a cloud session use iphone.py, which goes through the cloud by itself'
+    }
+    Save-State $state
+    $code2 = Report $state $false
+    Say ('saved   ' + $StateFile)
+    $script:ExitCode = $code2
+}
+
 function Cmd-Connect($argv) {
-    $a = Parse-Args $argv $null @('files', 'screen') $null
+    $a = Parse-Args $argv @('lan', 'cloud') @('files', 'screen') $null
+    $keyGiven = $null
+    foreach ($p in $a.Pos) { if ($p.Trim().StartsWith($KeyPrefix)) { $keyGiven = $p; break } }
+    if ($keyGiven -or ($a.Pos.Count -eq 0 -and -not $a.Opt.ContainsKey('files') -and -not $a.Opt.ContainsKey('screen'))) {
+        if (-not $keyGiven) { $keyGiven = $env:LITEBRO_CLOUD }
+        if (-not $keyGiven) { $kept = Load-State; if ($kept.ContainsKey('code')) { $keyGiven = $kept['code'] } }
+        if (-not $keyGiven) { Fail 1 'connect <key>: the key the phone gives for Claude (litebro-cloud:...), or the addresses' }
+        Connect-By-Key $keyGiven $a.Opt
+        return
+    }
     if ($a.Pos.Count -gt 2 -or ($a.Pos.Count -eq 0 -and $a.Opt.Count -eq 0)) {
         Fail 1 'connect <address> [<address>], or connect --files <address> --screen <address>: the addresses the phone shows'
     }
@@ -2913,6 +3071,9 @@ function Cmd-Connect($argv) {
         if ($null -eq $k.Kind) { Fail 1 ($url + ': ' + $k.Why) }
         $state[$k.Kind] = (New-Server (Full-Address $url) 0).Url
     }
+    $local = $false
+    foreach ($kind in @('files', 'screen')) { if ($state.ContainsKey($kind) -and (New-Server $state[$kind] 0).Host -ceq '127.0.0.1') { $local = $true } }
+    if (-not $local) { $state.Remove('cloud') }
     $state.Remove('shot')
     Save-State $state
     $code = Report $state $false
@@ -3030,6 +3191,8 @@ function Main($argv) {
     $rest = New-Object System.Collections.Generic.List[string]
     for ($i = 1; $i -lt $argv.Count; $i++) { $rest.Add([string]$argv[$i]) }
     $rest = $rest.ToArray()
+    # Through the cloud every request goes to the relay and back twice
+    if (-not $env:LITEBRO_IPHONE_TIMEOUT) { $kept = Load-State; if ($kept.ContainsKey('cloud')) { $script:AnswerWait = 40.0 } }
     switch -CaseSensitive ([string]$argv[0]) {
         'connect' { Cmd-Connect $rest }
         'status' { Cmd-Status $rest }

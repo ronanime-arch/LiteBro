@@ -41,7 +41,7 @@ final class CloudRelay: ObservableObject {
         guard let u = URL(string: base), u.scheme == "https", u.host != nil else {
             return publish(L("Адрес ретранслятора должен начинаться с https://"), failed: true)
         }
-        let key = Self.storedKey() ?? Self.newKey()
+        let key = Self.key()
         q.async {
             self.stopLocked()
             self.generation += 1
@@ -184,6 +184,7 @@ final class CloudRelay: ObservableObject {
                 "taps": ScreenShare.control,
                 "wholePhone": f.wholePhone,
                 "background": KeepAwake.shared.on,
+                "claude": ClaudeAccess.shared.until.map { ["until": $0.timeIntervalSince1970] as Any } ?? NSNull() as Any,
             ]
             let d = (try? JSONSerialization.data(withJSONObject: info)) ?? Data()
             answer(200, [["Content-Type", "application/json"]], d)
@@ -270,6 +271,15 @@ final class CloudRelay: ObservableObject {
     private static let account = "cloud-key"
     private static let service = "io.github.ronanime-arch.LiteBro.cloud"
 
+    /// The key of the code, made the first time: the full access for Claude takes its secrets from it too
+    static func key() -> Data { storedKey() ?? newKey() }
+
+    /// The code without starting anything: what Claude keeps
+    static func code(relay: String) -> String {
+        "litebro-cloud:" + relay.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            + "/#" + b64url(key())
+    }
+
     /// The key stays in the keychain (this device only): the same code works until «Новый код»
     private static func storedKey() -> Data? {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
@@ -291,7 +301,7 @@ final class CloudRelay: ObservableObject {
         return d
     }
 
-    private static func deleteKey() {
+    static func deleteKey() {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account]
         SecItemDelete(q as CFDictionary)

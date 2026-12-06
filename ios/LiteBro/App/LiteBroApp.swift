@@ -19,6 +19,8 @@ struct LiteBroApp: App {
     var body: some Scene {
         WindowGroup {
             BrowserView()
+                // The full access for Claude is open: always in sight, with «Вернуть защиту»
+                .safeAreaInset(edge: .top, spacing: 0) { ClaudeAccessBar() }
                 .onAppear { Debug.step("first screen"); Debug.launched() }
                 .environmentObject(browser)
                 .environmentObject(tiles)

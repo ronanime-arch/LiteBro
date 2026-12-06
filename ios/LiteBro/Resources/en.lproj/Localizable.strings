@@ -410,6 +410,22 @@
 "Новая строка (⌃J)" = "New line (⌃J)";
 "Спрятать клавиатуру" = "Hide keyboard";
 "Показать клавиатуру" = "Show keyboard";
+"Полный доступ к телефону для Claude" = "Full access to the phone for Claude";
+"Claude: полный доступ до" = "Claude: full access until";
+"Вернуть защиту" = "Restore protection";
+"Открыт до" = "Open until";
+"Файлы с записью, касания, страницы LiteBro" = "Files with writing, taps, LiteBro pages";
+"Облако" = "Cloud";
+"Ключ скопирован" = "Key copied";
+"Скопировать ключ для Claude" = "Copy the key for Claude";
+"Новый ключ (отозвать у Claude)" = "New key (revoke from Claude)";
+"3 часа" = "3 hours";
+"8 часов" = "8 hours";
+"И через облако (Claude без ПК)" = "Through the cloud too (Claude without a PC)";
+"Полный доступ для Claude" = "Full access for Claude";
+"Один Face ID открывает всё сразу: файлы с записью, управление касаниями, показ экрана и, если включено, облако. Затем iOS спросит «Начать вещание» — это нажатие система не даёт сделать за вас. Адреса не меняются от раза к разу и после переустановки: отправьте Claude ключ один раз, дальше он сам найдёт телефон в Wi-Fi или через облако. Пока доступ открыт, вверху горит оранжевая полоса; «Вернуть защиту» закрывает всё, по истечении времени всё закрывается само. Ключ — это пароль от телефона: «Новый ключ» отменяет старый." = "One Face ID opens everything at once: files with writing, touch control, screen sharing and, if switched on, the cloud. Then iOS asks “Start Broadcast”: the system does not let that tap be made for you. The addresses stay the same from time to time and after a reinstall: send Claude the key once, then it finds the phone in the Wi-Fi or through the cloud by itself. While the access is open, an orange bar shows at the top; “Restore protection” closes everything, and when the time is over everything closes by itself. The key is the password to the phone: “New key” cancels the old one.";
+"Старый ключ и адреса перестанут работать, доступ закроется. Claude понадобится новый ключ." = "The old key and addresses will stop working and the access will close. Claude will need the new key.";
+"Новый ключ" = "New key";
 
 /* Claude remote, round 1 */
 "Связь с сервером прервалась, подключаюсь снова…" = "The connection to the server dropped, connecting again…";

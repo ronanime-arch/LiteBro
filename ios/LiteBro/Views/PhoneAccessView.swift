@@ -7,6 +7,11 @@ struct PhoneAccessView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var files = FileShare.shared
     @ObservedObject private var cloud = CloudRelay.shared
+    @ObservedObject private var claude = ClaudeAccess.shared
+    @AppStorage("claudeMinutes") private var claudeMinutes = 60
+    @AppStorage("claudeCloud") private var claudeCloud = true
+    @State private var keyCopied = false
+    @State private var askNewKey = false
     @AppStorage("cloudRelay") private var relay = CloudRelay.defaultRelay
     @AppStorage("cloudBackground") private var background = true
     @AppStorage("filesMinutes") private var minutes = 30
@@ -19,6 +24,8 @@ struct PhoneAccessView: View {
     var body: some View {
         NavigationStack {
             Form {
+                claudeSection
+
                 Section {
                     if files.running, let u = files.url {
                         address(u)
@@ -107,6 +114,58 @@ struct PhoneAccessView: View {
         }
     }
 
+    /// One Face ID for everything Claude needs; the same secrets every time, so nothing is sent again
+    @ViewBuilder private var claudeSection: some View {
+        Section {
+            if let until = claude.until {
+                Label(L("Открыт до") + " " + until.formatted(date: .omitted, time: .shortened), systemImage: "lock.open.fill")
+                    .foregroundStyle(.orange)
+                Label(L("Файлы с записью, касания, страницы LiteBro"), systemImage: "checkmark.circle.fill")
+                ScreenStatus()
+                if !ScreenShare.answers() {
+                    BroadcastButton().frame(maxWidth: .infinity, minHeight: 44)
+                }
+                if cloud.running {
+                    Label(L("Облако") + ": " + cloud.status, systemImage: cloud.failed ? "exclamationmark.icloud" : "checkmark.icloud")
+                        .foregroundStyle(cloud.failed ? .orange : .primary)
+                }
+                Button {
+                    UIPasteboard.general.string = CloudRelay.code(relay: relay)
+                    keyCopied = true
+                } label: {
+                    Label(keyCopied ? L("Ключ скопирован") : L("Скопировать ключ для Claude"), systemImage: keyCopied ? "checkmark" : "key")
+                }
+                Button { claude.stop() } label: {
+                    Label(L("Вернуть защиту"), systemImage: "lock.fill").frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent).tint(.red)
+                Button(L("Новый ключ (отозвать у Claude)"), role: .destructive) { askNewKey = true }
+            } else {
+                Picker(L("На время"), selection: $claudeMinutes) {
+                    Text(L("30 минут")).tag(30)
+                    Text(L("1 час")).tag(60)
+                    Text(L("3 часа")).tag(180)
+                    Text(L("8 часов")).tag(480)
+                }
+                Toggle(L("И через облако (Claude без ПК)"), isOn: $claudeCloud)
+                Button { claude.start(minutes: claudeMinutes, cloud: claudeCloud, relay: relay) } label: {
+                    Label(L("Полный доступ для Claude"), systemImage: "faceid").frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            if let e = claude.error { Text(e).foregroundStyle(.red) }
+        } header: {
+            Text("Claude")
+        } footer: {
+            Text(L("Один Face ID открывает всё сразу: файлы с записью, управление касаниями, показ экрана и, если включено, облако. Затем iOS спросит «Начать вещание» — это нажатие система не даёт сделать за вас. Адреса не меняются от раза к разу и после переустановки: отправьте Claude ключ один раз, дальше он сам найдёт телефон в Wi-Fi или через облако. Пока доступ открыт, вверху горит оранжевая полоса; «Вернуть защиту» закрывает всё, по истечении времени всё закрывается само. Ключ — это пароль от телефона: «Новый ключ» отменяет старый."))
+        }
+        .onChange(of: claude.askBroadcast) { _ in BroadcastButton.press() }
+        .confirmationDialog(L("Старый ключ и адреса перестанут работать, доступ закроется. Claude понадобится новый ключ."),
+                            isPresented: $askNewKey, titleVisibility: .visible) {
+            Button(L("Новый ключ"), role: .destructive) { claude.newKey(); keyCopied = false }
+        }
+    }
+
     private func address(_ u: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: u).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
@@ -185,8 +244,30 @@ private struct ScreenStatus: View {
 
 /// The system button that starts the screen recording into LiteBro's extension, with a title
 private struct BroadcastButton: UIViewRepresentable {
+    /// The picker on the screen, or one made for the press: its button opens the system sheet
+    private static weak var shown: RPSystemBroadcastPickerView?
+    private static var spare: RPSystemBroadcastPickerView?
+
+    /// Opens the sheet «Начать вещание» without the person looking for the button (the press there stays theirs)
+    static func press() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            let v: RPSystemBroadcastPickerView
+            if let s = shown, s.window != nil {
+                v = s
+            } else {
+                let p = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+                p.preferredExtension = "io.github.ronanime-arch.LiteBro.Screen"
+                p.showsMicrophoneButton = false
+                spare = p
+                v = p
+            }
+            for case let b as UIButton in v.subviews { b.sendActions(for: .touchUpInside) }
+        }
+    }
+
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
         let v = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 220, height: 44))
+        Self.shown = v
         v.preferredExtension = "io.github.ronanime-arch.LiteBro.Screen"
         v.showsMicrophoneButton = false
         for case let b as UIButton in v.subviews {

@@ -62,6 +62,7 @@ final class SSHConnection {
         let bootstrap = ClientBootstrap(group: group)
             .connectTimeout(.seconds(8))
             .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
+            .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_KEEPALIVE), value: 1)
             .channelInitializer { ch in
                 ch.eventLoop.makeCompletedFuture {
                     let ssh = NIOSSHHandler(
@@ -122,10 +123,26 @@ final class SSHConnection {
     }
 
     /// Runs a command on its own channel of the same connection and gives its output
-    func exec(_ command: String, done: @escaping (String?) -> Void) {
+    /// A connection lost without a goodbye (sleep, another Wi-Fi) never answers: after `timeout` the answer is nil.
+    func exec(_ command: String, timeout: TimeAmount = .seconds(10), done: @escaping (String?) -> Void) {
         guard let channel else { return done(nil) }
+        // Everything below runs on the connection's one event loop, so the box needs no lock
+        final class Once {
+            var answered = false
+            var child: Channel?
+        }
+        let once = Once()
+        let answer: (String?) -> Void = { s in
+            if once.answered { return }
+            once.answered = true
+            done(s)
+        }
+        let timer = channel.eventLoop.scheduleTask(in: timeout) {
+            once.child?.close(promise: nil)
+            answer(nil)
+        }
         channel.pipeline.handler(type: NIOSSHHandler.self).whenComplete { r in
-            guard case .success(let ssh) = r else { return done(nil) }
+            guard case .success(let ssh) = r else { timer.cancel(); return answer(nil) }
             let result = channel.eventLoop.makePromise(of: String.self)
             let promise = channel.eventLoop.makePromise(of: Channel.self)
             ssh.createChannel(promise) { child, _ in
@@ -133,9 +150,11 @@ final class SSHConnection {
                     try child.pipeline.syncOperations.addHandler(ExecHandler(command: command, result: result))
                 }
             }
+            promise.futureResult.whenSuccess { once.child = $0 }
             promise.futureResult.whenFailure { result.fail($0) }
             result.futureResult.whenComplete { r in
-                if case .success(let s) = r { done(s) } else { done(nil) }
+                timer.cancel()
+                if case .success(let s) = r { answer(s) } else { answer(nil) }
             }
         }
     }

@@ -35,6 +35,10 @@ struct TabScreen: View {
                 if let c = tab.claude {
                     ClaudeHub(link: c, term: c.term, pi: c.pi, sheet: $sheet,
                               back: { browser.back(from: tab) }, close: { browser.close(tab) })
+                } else if let id = tab.claudeHost, SSHStore.shared.hosts.contains(where: { $0.id == id }) {
+                    // A tab restored at launch: its connection is made when it is first on screen
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .onAppear { tab.makeClaude() }
                 } else {
                     Notice(icon: "server.rack", title: L("Сервер удалён"), detail: "", action: L("Закрыть")) { browser.close(tab) }
                 }

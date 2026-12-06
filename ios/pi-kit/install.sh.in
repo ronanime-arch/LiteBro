@@ -61,8 +61,15 @@ import json, os, sys
 f = sys.argv[1]
 try:
     s = json.load(open(f))
-except (OSError, ValueError):
+except FileNotFoundError:
     s = {}
+except (OSError, ValueError) as e:
+    sys.exit("  " + f + " is not valid JSON, left as is (" + str(e) + "): fix it and set up again")
+if not isinstance(s, dict):
+    sys.exit("  " + f + " is not a JSON object, left as is")
+if os.path.exists(f):
+    import shutil
+    shutil.copy2(f, f + ".bak")
 hooks = s.setdefault("hooks", {})
 state = '"$HOME/.local/bin/lb-state" '
 for ev, arg in (("UserPromptSubmit", "working"), ("PostToolUse", "working"), ("Notification", "waiting"), ("Stop", "done")):
@@ -71,7 +78,8 @@ for ev, arg in (("UserPromptSubmit", "working"), ("PostToolUse", "working"), ("N
     hooks[ev] = lst
 perm = s.setdefault("permissions", {})
 deny = perm.setdefault("deny", [])
-for r in ("Read(~/.secrets/**)", "Edit(~/.secrets/**)", "Bash(cat ~/.secrets/:*)"):
+for r in ("Read(~/.secrets/**)", "Edit(~/.secrets/**)", "Grep(~/.secrets/**)", "Glob(~/.secrets/**)",
+          "Bash(cat ~/.secrets/:*)", "Bash(*.secrets*)", "Bash(with-secret:*)", "Bash(lb-secret:*)"):
     if r not in deny:
         deny.append(r)
 tmp = f + ".litebro"

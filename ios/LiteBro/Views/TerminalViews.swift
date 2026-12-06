@@ -174,6 +174,13 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
     private(set) var auth: [SSHConnection.Auth]?
     /// Typed after the sign-in instead of the host's own command (the «Claude» remote: `lb attach`)
     var startCommand: String?
+    /// The «Claude» remote: takes tmux out of its history view (where keys scroll and never reach Claude),
+    /// then calls back. Keys typed meanwhile wait in `pending` and go in order.
+    var unscroll: ((@escaping () -> Void) -> Void)?
+    private var pending: [UInt8]?
+    /// The shell was open: a connection lost after that comes back once by itself, without Face ID
+    private var wasOpen = false
+    private var openedOnce = false
 
     init(host: SSHHost) {
         self.host = host
@@ -236,11 +243,14 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
         c.onData = { [weak self] bytes in
             DispatchQueue.main.async { self?.view.feed(byteArray: bytes) }
         }
-        c.onOpen = { [weak self] in
+        c.onOpen = { [weak self, weak c] in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.connection === c else { return }
                 self.state = .open
-                _ = self.view.becomeFirstResponder()
+                self.wasOpen = true
+                // The keyboard comes up at the first sign-in only, not at every reconnect
+                if !self.openedOnce { _ = self.view.becomeFirstResponder() }
+                self.openedOnce = true
                 if let cmd = (self.startCommand ?? self.host.startCommand)?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
                     self.send(cmd + "\r")
                 }
@@ -254,9 +264,10 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
                 self.note = L("Ключ компьютера запомнен:") + " " + fp
             }
         }
-        c.onClose = { [weak self] why in
+        c.onClose = { [weak self, weak c] why in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.connection === c else { return }
+                self.connection = nil
                 // A wrong saved password: ask for it again
                 if why != nil, self.state == .connecting, self.usedPassword != nil, !self.host.useKey {
                     self.note = why
@@ -271,8 +282,35 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
     }
 
     func close() {
+        wasOpen = false
         connection?.close()
         connection = nil
+        if state != .idle { state = .closed(nil) }
+    }
+
+    /// After a lost connection: signs in again with what worked, once, without asking. False — nothing to do.
+    @discardableResult
+    func reconnect() -> Bool {
+        guard case .closed = state, wasOpen, let a = auth else { return false }
+        wasOpen = false
+        note = L("Связь прервалась, подключаюсь снова…")
+        connect(a)
+        return true
+    }
+
+    /// Back from the background: iOS may have dropped the connection without a word. A quick command tells;
+    /// no answer in 4 s — the connection is closed and made again.
+    func check() {
+        guard state == .open, let c = connection else { return }
+        c.exec("true", timeout: .seconds(4)) { [weak self] out in
+            DispatchQueue.main.async {
+                guard let self, out == nil, self.connection === c else { return }
+                c.close()
+                self.connection = nil
+                self.state = .closed(nil)
+                self.reconnect()
+            }
+        }
     }
 
     /// This iPhone's key into the computer's list (the administrators' one for an administrator, as OpenSSH of Windows reads it)
@@ -320,7 +358,32 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
         }
     }
 
-    func send(_ text: String) { connection?.send(Array(text.utf8)) }
+    func send(_ text: String) { type(Array(text.utf8)) }
+
+    /// Keys to the shell; out of tmux's history view first when a finger scrolled it
+    func type(_ bytes: [UInt8]) {
+        if pending != nil { pending! += bytes; return }
+        guard view.inHistory, let u = unscroll else { connection?.send(bytes); return }
+        view.inHistory = false
+        pending = bytes
+        u { [weak self] in
+            guard let self else { return }
+            let b = self.pending ?? []
+            self.pending = nil
+            self.connection?.send(b)
+        }
+    }
+
+    /// A paste as one piece: in bracketed paste mode (Claude Code, shells) newlines inside do not send it early
+    func paste(_ text: String) {
+        let t = text.replacingOccurrences(of: "\r\n", with: "\n")
+        if view.getTerminal().bracketedPasteMode {
+            // The end marker inside the text would end the paste early and run the rest
+            send("\u{1b}[200~" + t.replacingOccurrences(of: "\u{1b}[201~", with: "") + "\u{1b}[201~")
+        } else {
+            send(t)
+        }
+    }
 
     /// SwiftTerm's own keyboard button swaps keyboards; this one puts the keyboard away (and back)
     func toggleKeyboard() {
@@ -334,7 +397,7 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
     }
     func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: SwiftTerm.TerminalView, directory: String?) {}
-    func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) { connection?.send(Array(data)) }
+    func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) { type(Array(data)) }
     func scrolled(source: SwiftTerm.TerminalView, position: Double) {}
     func requestOpenLink(source: SwiftTerm.TerminalView, link: String, params: [String: String]) {
         if let u = URL(string: link) { UIApplication.shared.open(u) }
@@ -343,7 +406,8 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
     func clipboardCopy(source: SwiftTerm.TerminalView, content: Data) {
         UIPasteboard.general.string = String(decoding: content, as: UTF8.self)
     }
-    func clipboardRead(source: SwiftTerm.TerminalView) -> Data? { UIPasteboard.general.string.map { Data($0.utf8) } }
+    /// A program on the server never reads the phone's clipboard (passwords live there): pasting is the person's act
+    func clipboardRead(source: SwiftTerm.TerminalView) -> Data? { nil }
     func iTermContent(source: SwiftTerm.TerminalView, content: ArraySlice<UInt8>) {}
     func rangeChanged(source: SwiftTerm.TerminalView, startY: Int, endY: Int) {}
 }
@@ -355,6 +419,10 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
 final class LiteTerminalView: SwiftTerm.TerminalView {
     private var wheel: UIPanGestureRecognizer?
     private var wheelRest: CGFloat = 0
+    /// A wheel step up was sent: tmux may be in its history view now (`TerminalSession.type` takes it out)
+    var inHistory = false
+    /// Text rows a finger moves for one wheel step; tmux of the kit scrolls 3 lines a step
+    static let rowsPerStep: CGFloat = 3
 
     override init(frame: CGRect, font: UIFont?) {
         super.init(frame: frame, font: font)
@@ -383,6 +451,7 @@ final class LiteTerminalView: SwiftTerm.TerminalView {
     @objc private func wheelPan(_ g: UIPanGestureRecognizer) {
         let t = getTerminal()
         let rowHeight = max(bounds.height / CGFloat(max(t.rows, 1)), 8)
+        let step = rowHeight * Self.rowsPerStep
         switch g.state {
         case .began:
             wheelRest = 0
@@ -392,12 +461,13 @@ final class LiteTerminalView: SwiftTerm.TerminalView {
             let p = g.location(in: self)
             let col = min(max(Int(p.x / max(bounds.width / CGFloat(max(t.cols, 1)), 1)), 0), t.cols - 1)
             let row = min(max(Int((p.y - contentOffset.y) / rowHeight), 0), t.rows - 1)
-            while abs(wheelRest) >= rowHeight {
+            while abs(wheelRest) >= step {
                 // Finger down shows what was above: wheel up (button 4), as a page under the finger
                 let up = wheelRest > 0
+                if up { inHistory = true }
                 t.sendEvent(buttonFlags: t.encodeButton(button: up ? 4 : 5, release: false, shift: false, meta: false, control: false),
                             x: col, y: row)
-                wheelRest += up ? -rowHeight : rowHeight
+                wheelRest += up ? -step : step
             }
         default:
             wheelRest = 0
@@ -491,7 +561,7 @@ struct TerminalScreen: View {
                         if !session.host.useKey {
                             Button { session.installKey() } label: { Label(L("Входить по ключу с Face ID"), systemImage: "key") }
                         }
-                        Button { if let t = UIPasteboard.general.string { session.send(t) } } label: {
+                        Button { if let t = UIPasteboard.general.string { session.paste(t) } } label: {
                             Label(L("Вставить"), systemImage: "doc.on.clipboard")
                         }
                     }

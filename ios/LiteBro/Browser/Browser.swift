@@ -336,7 +336,13 @@ final class Browser: NSObject, ObservableObject {
 
     /// The «Claude» remote is a tab of its own: one per server, it keeps its connection while other tabs are shown
     func openClaude(at host: UUID) {
-        if let t = tabs.first(where: { $0.claudeHost == host }) { return show(t) }
+        if let t = tabs.first(where: { $0.claudeHost == host }) {
+            // «Назад» leads where «Claude» was pressed this time
+            if let c = current, c.id != t.id { t.openedFrom = c.id }
+            show(t)
+            saveSession()
+            return
+        }
         let tab = BrowserTab(url: nil, browser: self)
         tab.showsHome = false
         tab.claudeHost = host
@@ -353,6 +359,8 @@ final class Browser: NSObject, ObservableObject {
         } else {
             newTab(after: tab)
         }
+        // The next launch opens where the person is, not on the remote (that would ask Face ID at once)
+        saveSession()
     }
 
     func openTerminal(at host: UUID? = nil) {

@@ -410,3 +410,18 @@
 "Новая строка (⌃J)" = "New line (⌃J)";
 "Спрятать клавиатуру" = "Hide keyboard";
 "Показать клавиатуру" = "Show keyboard";
+
+/* Claude remote, round 1 */
+"Связь с сервером прервалась, подключаюсь снова…" = "The connection to the server dropped, connecting again…";
+"Сервер не отвечает, подключаюсь снова…" = "The server does not answer, connecting again…";
+"lb status ответил не то:" = "lb status gave an unexpected answer:";
+"Нет связи с сервером." = "No connection to the server.";
+"Сервер не ответил." = "The server did not answer.";
+"Связь прервалась, подключаюсь снова…" = "The connection dropped, connecting again…";
+"на связи" = "connected";
+"подключаюсь" = "connecting";
+"нет связи" = "offline";
+"Подключаюсь к серверу…" = "Connecting to the server…";
+"Войти на сервер" = "Sign in to the server";
+"Сервер ничего не ответил." = "The server said nothing.";
+"Пароли и токены лежат только в этой папке (права 700/600), программам их передаёт with-secret, не показывая. Правила Claude Code запрещают ему читать папку, но это защита от случайности, а не от злого умысла: не кладите сюда то, что нельзя доверить Claude. Значения на телефон не приходят." = "Passwords and tokens live only in this folder (700/600); with-secret hands them to programs without showing them. Claude Code's rules forbid it to read the folder, but that guards against accidents, not intent: keep out what you would not trust Claude with. The values never come to the phone.";

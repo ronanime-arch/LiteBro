@@ -9,6 +9,9 @@ and in the terminal to attach to a repository's tmux session with Claude Code.
   lb attach [repo] [--new]  (in a terminal) tmux session of the repo with Claude, or the last one
   lb go <repo> [--new]      switch the attached client to that repo's session (creates it)
   lb window <session> <n>   select a window (agent) of a session
+  lb key <session> <window> <key>  leave the history view (copy mode) of that window, then press a key there
+                            (1-9, Enter, Escape, Up, Down, Left, Right, Tab, BTab, C-c)
+  lb unscroll <session>     only leave the history view of the active pane
   lb agent <session> [name] a new window with Claude in the session's folder
   lb restart <unit>         restart a service listed in ~/.config/litebro/services
   lb job update|backup      run in the background, state in lb status
@@ -22,7 +25,7 @@ CONF = os.path.join(HOME, ".config", "litebro")
 CACHE = os.path.join(HOME, ".cache", "litebro")
 STATE = os.path.join(CACHE, "state")
 SECRETS = os.path.join(HOME, ".secrets")
-KIT = 1
+KIT = 3  # = VERSION in build.py (build.py checks)
 CLAUDE = "claude --continue || claude; exec bash -l"
 
 
@@ -62,7 +65,8 @@ def repos():
         return out
     for n in names:
         d = os.path.join(WORK, n)
-        if n.startswith(".") or not os.path.isdir(d):
+        # names the phone can show and type safely: no control bytes, quotes or spaces
+        if n.startswith(".") or not re.fullmatch(r"[\w.\-]+", n) or not os.path.isdir(d):
             continue
         git = os.path.isdir(os.path.join(d, ".git"))
         r = {"name": n, "git": git}
@@ -81,6 +85,9 @@ def states():
     except OSError:
         return res
     for f in files:
+        # «.N» is a file lb-state is still writing
+        if not f.isdigit():
+            continue
         try:
             with open(os.path.join(STATE, f)) as h:
                 s = json.load(h)
@@ -137,11 +144,33 @@ def clients():
     return res
 
 
+def last_session():
+    """the session the phone used last (`lb attach`, `lb go`)"""
+    try:
+        with open(os.path.join(CACHE, "last")) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def remember(s):
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        with open(os.path.join(CACHE, "last"), "w") as f:
+            f.write(s)
+    except OSError:
+        pass
+
+
 def current(ss):
-    """the session the phone shows, else the most recently used session"""
+    """the session the phone shows, else the one it used last, else the most recently used one"""
     s = clients().get(phone_tty())
     if s:
         return s
+    names = [x["name"] for x in ss]
+    last = last_session()
+    if last in names:
+        return last
     return max(ss, key=lambda s: s["activity"])["name"] if ss else None
 
 
@@ -294,11 +323,16 @@ def attach(args):
         s = ensure(args[0], new)
     else:
         ss = sessions()
-        if ss:
+        last = last_session()
+        if last in [x["name"] for x in ss]:
+            s = last
+        elif ss:
             s = max(ss, key=lambda x: x["activity"])["name"]
         else:
+            remember("claude")
             os.makedirs(WORK, exist_ok=True)
             os.execvp("tmux", ["tmux", "new-session", "-A", "-s", "claude", "-c", WORK, "-n", "main", CLAUDE])
+    remember(s)
     if os.environ.get("TMUX"):
         os.execvp("tmux", ["tmux", "switch-client", "-t", "=" + s])
     os.execvp("tmux", ["tmux", "attach-session", "-t", "=" + s])
@@ -310,6 +344,7 @@ def go(args):
     if not args:
         sys.exit("lb go <repo>")
     s = ensure(args[0], new)
+    remember(s)
     tty = phone_tty()
     if tty and tty in clients():
         run("tmux", "switch-client", "-c", tty, "-t", "=" + s, check=True)
@@ -323,6 +358,30 @@ def window(args):
     if len(args) != 2 or not args[1].isdigit():
         sys.exit("lb window <session> <index>")
     run("tmux", "select-window", "-t", "=" + args[0] + ":" + args[1], check=True)
+
+
+KEYS = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "Enter", "Escape", "Up", "Down", "Left", "Right",
+        "Tab", "BTab", "C-c"}
+
+
+def unscroll(args):
+    """the wheel puts tmux into its history view, where keys scroll and do not reach Claude: leave it"""
+    if len(args) < 1:
+        sys.exit("lb unscroll <session>")
+    t = "=" + args[0] + ":"
+    if run("tmux", "display-message", "-p", "-t", t, "#{pane_in_mode}").strip() == "1":
+        run("tmux", "send-keys", "-t", t, "-X", "cancel")
+    print("ok")
+
+
+def key(args):
+    if len(args) != 3 or not args[1].isdigit() or args[2] not in KEYS:
+        sys.exit("lb key <session> <window> " + "|".join(sorted(KEYS)))
+    t = "=" + args[0] + ":" + args[1]
+    if run("tmux", "display-message", "-p", "-t", t, "#{pane_in_mode}").strip() == "1":
+        run("tmux", "send-keys", "-t", t, "-X", "cancel")
+    run("tmux", "send-keys", "-t", t, args[2], check=True)
+    print("ok")
 
 
 def agent(args):
@@ -347,7 +406,7 @@ def restart(args):
 JOBS = {
     "update": "sudo -n apt-get update && sudo -n DEBIAN_FRONTEND=noninteractive apt-get -y upgrade"
               " && (command -v claude >/dev/null && claude update || true)",
-    "backup": 'mkdir -p ~/backups && f=~/backups/work-$(date +%Y%m%d-%H%M).tar.gz'
+    "backup": 'umask 077 && mkdir -p ~/backups && chmod 700 ~/backups && f=~/backups/work-$(date +%Y%m%d-%H%M).tar.gz'
               ' && tar --exclude=node_modules --exclude=.venv --exclude=build -czf "$f" -C ~ work .claude'
               ' && ls -1t ~/backups/work-*.tar.gz | tail -n +6 | xargs -r rm -f && echo "$f"',
 }
@@ -380,7 +439,7 @@ def reboot(_):
 
 def main():
     cmds = {"status": lambda a: status(), "attach": attach, "go": go, "window": window, "agent": agent,
-            "restart": restart, "job": start_job, "reboot": reboot}
+            "restart": restart, "job": start_job, "reboot": reboot, "key": key, "unscroll": unscroll}
     a = sys.argv[1:]
     if not a or a[0] not in cmds:
         print(__doc__)

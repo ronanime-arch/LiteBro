@@ -5,23 +5,36 @@ import UIKit
 /// «Claude» — where to work (repositories in ~/work and their tmux sessions), «Терминал» — the agents
 /// of the session on screen, answers to Claude and keys, «Админ Pi» — the machine, services, jobs, secrets.
 /// The terminal signs in once; `PiLink` reuses that sign-in for `lb` over exec channels.
-struct ClaudeHub: View {
-    enum Tab: Hashable { case claude, terminal, admin }
-
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var term: TerminalSession
-    @StateObject private var pi: PiLink
-    @State private var tab = Tab.claude
-    @State private var password = ""
-    @State private var save = true
+/// The connection of a Claude tab: lives as long as the tab, not as long as the tab is on screen
+final class ClaudeLink: ObservableObject {
+    let term: TerminalSession
+    let pi: PiLink
 
     init(host: SSHHost) {
         let t = TerminalSession(host: host)
         // Back into the session the phone used last; without the kit — the old command (tmux «claude» in ~/work)
         t.startCommand = "if [ -x \"$HOME/.local/bin/lb\" ]; then \"$HOME/.local/bin/lb\" attach; else " + SSHHost.claudeCommand + "; fi"
-        _term = StateObject(wrappedValue: t)
-        _pi = StateObject(wrappedValue: PiLink(host: host))
+        // The tab has its own row of keys: SwiftTerm's row over the keyboard would repeat it
+        t.view.inputAccessoryView = nil
+        term = t
+        pi = PiLink(host: host)
     }
+
+    func close() { term.close(); pi.close() }
+}
+
+struct ClaudeHub: View {
+    enum Tab: Hashable { case claude, terminal, admin }
+
+    let link: ClaudeLink
+    @ObservedObject var term: TerminalSession
+    @ObservedObject var pi: PiLink
+    @Binding var sheet: Sheet?
+    let back: () -> Void
+    let close: () -> Void
+    @State private var tab = Tab.claude
+    @State private var password = ""
+    @State private var save = true
 
     var body: some View {
         NavigationStack {
@@ -40,12 +53,25 @@ struct ClaudeHub: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(L("Готово")) { dismiss() } }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(action: back) {
+                        HStack(spacing: 4) { Image(systemName: "chevron.left"); Text(L("Назад")) }
+                    }
+                }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button { sheet = .tabs } label: { Image(systemName: "square.on.square") }
+                        .accessibilityLabel(L("Вкладки"))
+                    Menu {
+                        Button(role: .destructive, action: close) { Label(L("Закрыть Claude"), systemImage: "xmark") }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                }
             }
         }
         .preferredColorScheme(.dark)
-        .onAppear { term.start() }
-        .onDisappear { term.close(); pi.close() }
+        .onAppear {
+            term.start()
+            if !pi.connected, let a = term.auth, term.state == .open { pi.connect(auth: a) }
+        }
         .onChange(of: term.state) { s in
             if s == .open, let a = term.auth { pi.connect(auth: a) }
         }
@@ -318,25 +344,38 @@ private struct TerminalTab: View {
         }
     }
 
+    /// One row for Claude Code (SwiftTerm's own row is off: it repeated these keys)
     private var keys: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             key("esc", "\u{1b}", accent: true)
-            key("⇧tab", "\u{1b}[Z")
-            key("⌃J", "\n")
+            key("⇥", "\t")
+            key("⇧⇥", "\u{1b}[Z")
             key("↑", "\u{1b}[A")
             key("↓", "\u{1b}[B")
-            Menu {
-                ForEach(["/clear", "/compact", "/resume", "/model", "/cost", "/agents"], id: \.self) { c in
-                    Button(c) { term.send(c) }
-                }
-            } label: { keyLabel("/", accent: false) }
+            key("←", "\u{1b}[D")
+            key("→", "\u{1b}[C")
             key("⌃C", "\u{03}")
-            Button { if let t = UIPasteboard.general.string { term.send(t) } } label: {
-                keyLabel("⎘", accent: false)
+            Menu {
+                Button { if let t = UIPasteboard.general.string { term.send(t) } } label: {
+                    Label(L("Вставить"), systemImage: "doc.on.clipboard")
+                }
+                Button { term.send("\n") } label: { Label(L("Новая строка (⌃J)"), systemImage: "return") }
+                Section {
+                    ForEach(["/clear", "/compact", "/resume", "/model", "/cost", "/agents"], id: \.self) { c in
+                        Button(c) { term.send(c) }
+                    }
+                }
+            } label: { keyLabel("⋯", accent: false) }
+            Button { term.toggleKeyboard() } label: {
+                Image(systemName: term.keyboardUp ? "keyboard.chevron.compact.down" : "keyboard")
+                    .font(.system(size: 14))
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 8))
+                    .foregroundStyle(.white)
             }
-            .accessibilityLabel(L("Вставить"))
+            .accessibilityLabel(term.keyboardUp ? L("Спрятать клавиатуру") : L("Показать клавиатуру"))
         }
-        .padding(.horizontal, 8).padding(.vertical, 6)
+        .padding(.horizontal, 6).padding(.vertical, 6)
         .background(Color(white: 0.1))
     }
 

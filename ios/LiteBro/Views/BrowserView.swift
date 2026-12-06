@@ -16,11 +16,6 @@ struct BrowserView: View {
             }
         }
         .fullScreenCover(isPresented: $browser.showTerminal) { TerminalHome(path: browser.terminalPath) }
-        .fullScreenCover(isPresented: $browser.showClaude) {
-            if let id = browser.claudeHost, let h = SSHStore.shared.hosts.first(where: { $0.id == id }) {
-                ClaudeHub(host: h)
-            }
-        }
     }
 }
 
@@ -35,6 +30,22 @@ struct TabScreen: View {
     @State private var typing = false
 
     var body: some View {
+        Group {
+            if tab.claudeHost != nil {
+                if let c = tab.claude {
+                    ClaudeHub(link: c, term: c.term, pi: c.pi, sheet: $sheet,
+                              back: { browser.back(from: tab) }, close: { browser.close(tab) })
+                } else {
+                    Notice(icon: "server.rack", title: L("Сервер удалён"), detail: "", action: L("Закрыть")) { browser.close(tab) }
+                }
+            } else {
+                page
+            }
+        }
+        .sheet(item: $sheet) { s in sheetView(s) }
+    }
+
+    private var page: some View {
         VStack(spacing: 0) {
             AddressBar(tab: tab, sheet: $sheet)
             ZStack {
@@ -77,7 +88,9 @@ struct TabScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
-        .sheet(item: $sheet) { s in
+    }
+
+    @ViewBuilder private func sheetView(_ s: Sheet) -> some View {
             switch s {
             case .tabs: TabsView { sheet = nil }
             case .media: MediaSheet(tab: tab)
@@ -90,7 +103,6 @@ struct TabScreen: View {
                 TileEditor(tile: Tile(name: tab.title.isEmpty ? (tab.url?.host ?? "") : tab.title,
                                       url: tab.url?.absoluteString ?? ""), isNew: true)
             }
-        }
     }
 }
 

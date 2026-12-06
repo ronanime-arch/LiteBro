@@ -405,3 +405,8 @@
 "Обновление" = "Update";
 "идёт" = "running";
 "не удалось, журнал: ~/.cache/litebro/job.log" = "failed, log: ~/.cache/litebro/job.log";
+"Закрыть Claude" = "Close Claude";
+"Сервер удалён" = "The server was removed";
+"Новая строка (⌃J)" = "New line (⌃J)";
+"Спрятать клавиатуру" = "Hide keyboard";
+"Показать клавиатуру" = "Show keyboard";

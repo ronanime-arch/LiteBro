@@ -14,9 +14,6 @@ final class Browser: NSObject, ObservableObject {
     @Published var listsState: String?
     /// The terminal to the computer (full screen), opened at a computer when it came from its QR code
     @Published var showTerminal = false
-    /// The «Claude» remote (ClaudeHub) for this saved server
-    @Published var showClaude = false
-    var claudeHost: UUID?
     var terminalPath: [UUID] = []
     private var listsBusy = false
 
@@ -114,7 +111,11 @@ final class Browser: NSObject, ObservableObject {
         current?.lastShown = Date()
         currentID = tab.id
         tab.lastShown = Date()
-        if !tab.showsHome || tab.url != nil, tab.blocked == nil { tab.ensureWebView() }
+        if tab.claudeHost != nil {
+            tab.makeClaude()
+        } else if !tab.showsHome || tab.url != nil, tab.blocked == nil {
+            tab.ensureWebView()
+        }
     }
 
     /// A saved page being left: its picture in the folders becomes the page as it is now
@@ -172,7 +173,7 @@ final class Browser: NSObject, ObservableObject {
     /// Only the tab on the screen stays
     func closeOthers() {
         guard let keep = current else { return }
-        for t in tabs where t.id != keep.id { t.unload() }
+        for t in tabs where t.id != keep.id { t.unload(); t.claude?.close() }
         tabs = [keep]
         show(keep)
         saveSession()
@@ -180,6 +181,7 @@ final class Browser: NSObject, ObservableObject {
 
     func close(_ tab: BrowserTab) {
         tab.unload()
+        tab.claude?.close()
         tabs.removeAll { $0.id == tab.id }
         if tabs.isEmpty {
             // The last tab is replaced with the home page, as on Windows
@@ -332,9 +334,25 @@ final class Browser: NSObject, ObservableObject {
         if on { refreshLists() }
     }
 
+    /// The «Claude» remote is a tab of its own: one per server, it keeps its connection while other tabs are shown
     func openClaude(at host: UUID) {
-        claudeHost = host
-        showClaude = true
+        if let t = tabs.first(where: { $0.claudeHost == host }) { return show(t) }
+        let tab = BrowserTab(url: nil, browser: self)
+        tab.showsHome = false
+        tab.claudeHost = host
+        insert(tab, after: current)
+        show(tab)
+        saveSession()
+    }
+
+    /// Back from the Claude tab: the tab it was opened from, else the one before it, else new tiles
+    func back(from tab: BrowserTab) {
+        let i = tabs.firstIndex { $0.id == tab.id } ?? 0
+        if let t = tabs.first(where: { $0.id == tab.openedFrom && $0.id != tab.id }) ?? (i > 0 ? tabs[i - 1] : tabs.first { $0.id != tab.id }) {
+            show(t)
+        } else {
+            newTab(after: tab)
+        }
     }
 
     func openTerminal(at host: UUID? = nil) {
@@ -355,17 +373,28 @@ final class Browser: NSObject, ObservableObject {
 
     // MARK: Session
 
+    private static let claudePrefix = "litebro-claude:"
+
     func saveSession() {
         // The safe mode starts with one tab: the saved ones wait for the next normal launch
         guard !Debug.safeMode else { return }
-        let list = tabs.map { $0.url?.absoluteString ?? "" }
+        let list = tabs.map { t in t.claudeHost.map { Self.claudePrefix + $0.uuidString } ?? t.url?.absoluteString ?? "" }
         UserDefaults.standard.set(list, forKey: "tabs")
         UserDefaults.standard.set(tabs.firstIndex { $0.id == currentID } ?? 0, forKey: "currentTab")
     }
 
     private func restoreSession() {
         let list = UserDefaults.standard.stringArray(forKey: "tabs") ?? []
-        tabs = list.map { BrowserTab(url: URL(string: $0), browser: self) }
+        tabs = list.compactMap { s in
+            guard s.hasPrefix(Self.claudePrefix) else { return BrowserTab(url: URL(string: s), browser: self) }
+            // A Claude tab comes back without connecting: it signs in when it is shown
+            guard let id = UUID(uuidString: String(s.dropFirst(Self.claudePrefix.count))),
+                  SSHStore.shared.hosts.contains(where: { $0.id == id }) else { return nil }
+            let t = BrowserTab(url: nil, browser: self)
+            t.showsHome = false
+            t.claudeHost = id
+            return t
+        }
         if tabs.isEmpty { tabs = [BrowserTab(url: nil, browser: self)] }
         let i = UserDefaults.standard.integer(forKey: "currentTab")
         currentID = tabs[min(max(i, 0), tabs.count - 1)].id

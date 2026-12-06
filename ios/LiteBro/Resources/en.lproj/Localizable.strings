@@ -426,3 +426,18 @@
 "Один Face ID открывает всё сразу: файлы с записью, управление касаниями, показ экрана и, если включено, облако. Затем iOS спросит «Начать вещание» — это нажатие система не даёт сделать за вас. Адреса не меняются от раза к разу и после переустановки: отправьте Claude ключ один раз, дальше он сам найдёт телефон в Wi-Fi или через облако. Пока доступ открыт, вверху горит оранжевая полоса; «Вернуть защиту» закрывает всё, по истечении времени всё закрывается само. Ключ — это пароль от телефона: «Новый ключ» отменяет старый." = "One Face ID opens everything at once: files with writing, touch control, screen sharing and, if switched on, the cloud. Then iOS asks “Start Broadcast”: the system does not let that tap be made for you. The addresses stay the same from time to time and after a reinstall: send Claude the key once, then it finds the phone in the Wi-Fi or through the cloud by itself. While the access is open, an orange bar shows at the top; “Restore protection” closes everything, and when the time is over everything closes by itself. The key is the password to the phone: “New key” cancels the old one.";
 "Старый ключ и адреса перестанут работать, доступ закроется. Claude понадобится новый ключ." = "The old key and addresses will stop working and the access will close. Claude will need the new key.";
 "Новый ключ" = "New key";
+
+/* Claude remote, round 1 */
+"Связь с сервером прервалась, подключаюсь снова…" = "The connection to the server dropped, connecting again…";
+"Сервер не отвечает, подключаюсь снова…" = "The server does not answer, connecting again…";
+"lb status ответил не то:" = "lb status gave an unexpected answer:";
+"Нет связи с сервером." = "No connection to the server.";
+"Сервер не ответил." = "The server did not answer.";
+"Связь прервалась, подключаюсь снова…" = "The connection dropped, connecting again…";
+"на связи" = "connected";
+"подключаюсь" = "connecting";
+"нет связи" = "offline";
+"Подключаюсь к серверу…" = "Connecting to the server…";
+"Войти на сервер" = "Sign in to the server";
+"Сервер ничего не ответил." = "The server said nothing.";
+"Пароли и токены лежат только в этой папке (права 700/600), программам их передаёт with-secret, не показывая. Правила Claude Code запрещают ему читать папку, но это защита от случайности, а не от злого умысла: не кладите сюда то, что нельзя доверить Claude. Значения на телефон не приходят." = "Passwords and tokens live only in this folder (700/600); with-secret hands them to programs without showing them. Claude Code's rules forbid it to read the folder, but that guards against accidents, not intent: keep out what you would not trust Claude with. The values never come to the phone.";

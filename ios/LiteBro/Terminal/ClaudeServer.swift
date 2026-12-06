@@ -46,14 +46,15 @@ enum ClaudeServer {
     echo
     echo "Done. Sign in to Claude once, one of two ways:"
     echo "  1) run: claude   and open the link it shows (in LiteBro), paste the code back"
-    echo "  2) on the PC while it is on: claude setup-token   then here:"
-    echo "     echo 'export CLAUDE_CODE_OAUTH_TOKEN=<token>' >> ~/.bashrc"
+    echo "  2) on the PC while it is on: claude setup-token   then here (the token is asked, not typed in a command):"
+    echo "     mkdir -p ~/.secrets && chmod 700 ~/.secrets && (umask 077; read -rs -p 'Token: ' t; echo; printf '%s' \"\$t\" > ~/.secrets/claude-oauth)"
+    echo "     echo 'export CLAUDE_CODE_OAUTH_TOKEN=\"\$(cat ~/.secrets/claude-oauth 2>/dev/null)\"' >> ~/.bashrc"
     echo "Then disconnect and connect again: LiteBro starts Claude in tmux (folder ~/work)."
     """#
 
     /// What the shell gets: the script decoded and run by bash, in one line
     static var setupLine: String {
-        "echo " + Data(setup.utf8).base64EncodedString() + " | base64 -d > \"${TMPDIR:-/tmp}/litebro-claude.sh\" && bash \"${TMPDIR:-/tmp}/litebro-claude.sh\"\r"
+        "f=$(mktemp \"${TMPDIR:-/tmp}/litebro-claude.XXXXXX\") && echo " + Data(setup.utf8).base64EncodedString() + " | base64 -d > \"$f\" && bash \"$f\"; rm -f \"$f\"\r"
     }
 }
 

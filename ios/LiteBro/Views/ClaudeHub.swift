@@ -9,6 +9,10 @@ import UIKit
 final class ClaudeLink: ObservableObject {
     let term: TerminalSession
     let pi: PiLink
+    /// The inner tab on screen: kept here, so coming back to the Claude tab shows the same place
+    @Published var tab = ClaudeHub.Tab.claude
+    /// An answer of the server worth showing once (an action that did not work)
+    @Published var said: String?
 
     init(host: SSHHost) {
         let t = TerminalSession(host: host)
@@ -17,7 +21,29 @@ final class ClaudeLink: ObservableObject {
         // The tab has its own row of keys: SwiftTerm's row over the keyboard would repeat it
         t.view.inputAccessoryView = nil
         term = t
-        pi = PiLink(host: host)
+        let p = PiLink()
+        pi = p
+        // Keys after a finger scrolled tmux back: out of its history view first, else they scroll instead of typing
+        t.unscroll = { [weak p] go in
+            guard let p, let s = p.status?.current?.session else { return go() }
+            p.run(["unscroll", s]) { _ in go() }
+        }
+    }
+
+    /// The second connection, once the terminal is in: the same sign-in and the server key it checked
+    func connectPi() {
+        guard term.state == .open, let a = term.auth else { return }
+        pi.connect(host: term.host, auth: a)
+    }
+
+    /// Back on screen or back from the background: both connections are looked at and made again if lost
+    func wake() {
+        switch term.state {
+        case .closed: if !term.reconnect() { term.start() }
+        case .open: term.check(); pi.check()
+        default: break
+        }
+        connectPi()
     }
 
     func close() { term.close(); pi.close() }
@@ -26,20 +52,19 @@ final class ClaudeLink: ObservableObject {
 struct ClaudeHub: View {
     enum Tab: Hashable { case claude, terminal, admin }
 
-    let link: ClaudeLink
+    @ObservedObject var link: ClaudeLink
     @ObservedObject var term: TerminalSession
     @ObservedObject var pi: PiLink
     @Binding var sheet: Sheet?
     let back: () -> Void
     let close: () -> Void
-    @State private var tab = Tab.claude
     @State private var password = ""
     @State private var save = true
 
     var body: some View {
         NavigationStack {
-            TabView(selection: $tab) {
-                ClaudeTab(pi: pi, term: term, tab: $tab)
+            TabView(selection: $link.tab) {
+                ClaudeTab(link: link, pi: pi, term: term)
                     .tabItem { Label(L("Claude"), systemImage: "sparkles") }
                     .tag(Tab.claude)
                 TerminalTab(pi: pi, term: term, password: $password, save: $save, go: signIn)
@@ -58,6 +83,14 @@ struct ClaudeHub: View {
                         HStack(spacing: 4) { Image(systemName: "chevron.left"); Text(L("Назад")) }
                     }
                 }
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 6) {
+                        Circle().fill(linkColor).frame(width: 7, height: 7)
+                        Text(verbatim: title).font(.headline).lineLimit(1)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(title + ", " + linkText)
+                }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button { sheet = .tabs } label: { Image(systemName: "square.on.square") }
                         .accessibilityLabel(L("Вкладки"))
@@ -69,25 +102,48 @@ struct ClaudeHub: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            term.start()
-            if !pi.connected, let a = term.auth, term.state == .open { pi.connect(auth: a) }
+            pi.visible = true
+            if term.state == .idle { term.start() } else { link.wake() }
+            link.connectPi()
+            if term.state == .asking { link.tab = .terminal }
         }
+        .onDisappear { pi.visible = false }
         .onChange(of: term.state) { s in
-            if s == .open, let a = term.auth { pi.connect(auth: a) }
+            switch s {
+            case .open: link.connectPi()
+            // The password form lives on the «Терминал» tab
+            case .asking: link.tab = .terminal
+            case .closed: term.reconnect()
+            default: break
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            // iOS drops connections of a suspended app: back on screen, sign in again
-            if case .closed = term.state { term.start() }
-            if !pi.connected, let a = term.auth, term.state == .open { pi.connect(auth: a) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            // iOS drops connections of a suspended app: back on screen, look and sign in again if needed
+            if pi.visible { link.wake() }
         }
+        .alert(L("Сервер ответил"), isPresented: Binding(get: { link.said != nil }, set: { if !$0 { link.said = nil } })) {
+            Button(L("Готово")) { link.said = nil }
+        } message: { Text(verbatim: link.said ?? "") }
     }
 
     private var title: String {
-        switch tab {
+        switch link.tab {
         case .claude: return term.host.name
         case .terminal: return pi.status?.current.map { $0.repo ?? $0.session } ?? term.host.name
         case .admin: return pi.status?.machine.host ?? term.host.name
         }
+    }
+
+    private var linkColor: Color {
+        if term.state == .open && pi.connected { return Look.ok }
+        if term.state == .open || term.state == .connecting { return Look.soft }
+        return .red
+    }
+
+    private var linkText: String {
+        if term.state == .open && pi.connected { return L("на связи") }
+        if term.state == .open || term.state == .connecting { return L("подключаюсь") }
+        return L("нет связи")
     }
 
     private func signIn() {
@@ -172,15 +228,15 @@ private struct Said: Identifiable {
 // MARK: - «Claude»: where to work
 
 private struct ClaudeTab: View {
+    @ObservedObject var link: ClaudeLink
     @ObservedObject var pi: PiLink
     @ObservedObject var term: TerminalSession
-    @Binding var tab: ClaudeHub.Tab
 
     var body: some View {
         List {
             Section {
                 PiBanner(pi: pi).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                Button { tab = .terminal } label: {
+                Button { link.tab = .terminal } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("Продолжить")).font(.footnote).opacity(0.85)
                         Text(verbatim: pi.status?.current.map { $0.repo ?? $0.session } ?? L("последнюю беседу"))
@@ -196,7 +252,7 @@ private struct ClaudeTab: View {
             }
             if let repos = pi.status?.repos {
                 Section {
-                    ForEach(repos) { r in
+                    ForEach(repos.filter { PiLink.safeName($0.name) }) { r in
                         Button { open(r.name, new: false) } label: { RepoRow(repo: r) }
                             .contextMenu {
                                 Button { open(r.name, new: false) } label: { Label(L("Продолжить беседу"), systemImage: "arrow.uturn.forward") }
@@ -211,10 +267,16 @@ private struct ClaudeTab: View {
                 } footer: {
                     Text(L("У каждого репозитория своя сессия tmux с Claude: она живёт на сервере, пока телефон заблокирован или без сети. Смахните влево или удерживайте — новая беседа."))
                 }
+            } else if let e = pi.error, pi.connected {
+                Section { Text(verbatim: e).font(.footnote).foregroundStyle(Look.soft) }
             } else if pi.connected && !pi.missing {
                 Section { HStack { ProgressView(); Text(L("Читаю список…")).foregroundStyle(.secondary) } }
-            } else if !pi.connected && term.state != .open {
-                Section { Text(L("Сначала вход на сервер: он идёт на вкладке «Терминал».")).foregroundStyle(.secondary) }
+            } else if term.state == .open || term.state == .connecting {
+                Section { HStack { ProgressView(); Text(L("Подключаюсь к серверу…")).foregroundStyle(.secondary) } }
+            } else {
+                Section {
+                    Button(L("Войти на сервер")) { link.tab = .terminal; if term.state != .asking { link.wake() } }
+                }
             }
         }
         .refreshable { pi.refresh() }
@@ -222,10 +284,14 @@ private struct ClaudeTab: View {
 
     /// The phone's tmux goes to the repo's session (made if needed); outside tmux the shell attaches to it
     private func open(_ repo: String, new: Bool) {
-        tab = .terminal
+        guard PiLink.safeName(repo) else { return }
+        link.tab = .terminal
         pi.run(["go", repo] + (new ? ["--new"] : [])) { out in
-            if out.hasPrefix("noclient") {
+            let t = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.hasPrefix("noclient") {
                 term.send(PiLink.lb + " attach " + PiLink.quote(repo) + (new ? " --new" : "") + "\r")
+            } else if !t.hasPrefix("switched") {
+                link.said = t.isEmpty ? L("Сервер ничего не ответил.") : t
             }
         }
     }
@@ -267,18 +333,20 @@ private struct TerminalTab: View {
     @Binding var password: String
     @Binding var save: Bool
     let go: () -> Void
-    @State private var answered: Int?
+    /// The question answered (window and the time the hook wrote it): the card hides until a new one comes
+    @State private var answered: String?
 
     var body: some View {
         VStack(spacing: 0) {
             if let cur = pi.status?.current { agents(cur) }
             TerminalCanvas(session: term, password: $password, save: $save, go: go)
-            if let w = asking, answered != w.index { ask(w) }
+            if let w = asking, answered != question(w) { ask(w) }
             keys
         }
         .background(Color(white: 0.07))
-        .onChange(of: asking?.index) { _ in answered = nil }
     }
+
+    private func question(_ w: PiStatus.Window) -> String { String(w.index) + "@" + String(w.at ?? 0) }
 
     /// The window on screen waits for a permission
     private var asking: PiStatus.Window? {
@@ -334,8 +402,15 @@ private struct TerminalTab: View {
 
     private func answer(_ key: String, _ title: String, main: Bool, _ w: PiStatus.Window) -> some View {
         Button {
-            term.send(key)
-            answered = w.index
+            answered = question(w)
+            // Through tmux: out of its history view first, then the key, to the window that asked
+            if let s = pi.status?.current?.session {
+                pi.run(["key", s, String(w.index), key]) { out in
+                    if !out.hasPrefix("ok") { term.send(key) }
+                }
+            } else {
+                term.send(key)
+            }
         } label: {
             Text(key + " " + title).font(.body.weight(main ? .semibold : .regular))
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -355,8 +430,9 @@ private struct TerminalTab: View {
             key("←", "\u{1b}[D")
             key("→", "\u{1b}[C")
             key("⌃C", "\u{03}")
+            key("⏎", "\r")
             Menu {
-                Button { if let t = UIPasteboard.general.string { term.send(t) } } label: {
+                Button { if let t = UIPasteboard.general.string { term.paste(t) } } label: {
                     Label(L("Вставить"), systemImage: "doc.on.clipboard")
                 }
                 Button { term.send("\n") } label: { Label(L("Новая строка (⌃J)"), systemImage: "return") }
@@ -461,7 +537,7 @@ private struct AdminTab: View {
                 } header: {
                     Text(L("Сейф Claude · ~/.secrets"))
                 } footer: {
-                    Text(L("Пароли и токены Claude хранит сам, только в этой папке (права 700/600), и передаёт программам через with-secret, не показывая. Чтение папки самим Claude запрещено правилом. Значения сюда не приходят."))
+                    Text(L("Пароли и токены лежат только в этой папке (права 700/600), программам их передаёт with-secret, не показывая. Правила Claude Code запрещают ему читать папку, но это защита от случайности, а не от злого умысла: не кладите сюда то, что нельзя доверить Claude. Значения на телефон не приходят."))
                 }
                 Section {
                     Text(L("Файлы, приложения, LiteBro, установка сборок — можно."))

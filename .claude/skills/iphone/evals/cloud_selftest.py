@@ -30,7 +30,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, HERE)
-from mock_phone import FakeApp, MockPhone, sample_tree  # noqa: E402
+from mock_phone import FakeApp, MockPhone, key_secrets, sample_tree  # noqa: E402
 
 os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
 
@@ -186,12 +186,14 @@ def main():
     root = os.path.join(work, "phone")
     os.makedirs(root)
     sample_tree(root)
-    phone = MockPhone(root)
-    FakeApp(phone)
-    phone.start()
     relay = Relay()
     key = os.urandom(32)
     code = "litebro-cloud:%s/#%s" % (relay.url, base64.urlsafe_b64encode(key).decode().rstrip("="))
+    # «Полный доступ для Claude»: the secrets come from the key
+    files_token, screen_token = key_secrets(code)
+    phone = MockPhone(root, files_token=files_token, screen_token=screen_token)
+    FakeApp(phone)
+    phone.start()
     cloud = CloudPhone(phone, relay.url, key)
     fp, sp = free_port(), free_port()
     last = [""]
@@ -231,6 +233,19 @@ def main():
                 "--screen", "http://127.0.0.1:%d/%s/" % (sp, phone.screen_token))
         has(o, "files   ok, whole phone")
         has(o, "screen  ok")
+
+    @test
+    def key_alone():
+        # only the key: not in this network (nothing listens at the scanned host), so through the cloud
+        env["LITEBRO_IPHONE_SCAN"] = "127.0.0.9"
+        try:
+            o = run("iphone.py", "connect", code)
+        finally:
+            env.pop("LITEBRO_IPHONE_SCAN")
+        has(o, "found   through the cloud")
+        has(o, "files   ok, whole phone")
+        has(o, "screen  ok")
+        has(run("iphone.py", "status"), "taps    allowed")
 
     @test
     def files():

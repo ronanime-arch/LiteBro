@@ -56,9 +56,9 @@ class T:
         self.state = os.path.join(self.work, "state.json")
         self.last = ""
 
-    def run(self, *args, code=0, cwd=None, timeout=120):
+    def run(self, *args, code=0, cwd=None, timeout=120, env=None):
         # 3 s to answer: Windows takes a second to say that nothing listens on a port
-        env = dict(os.environ, LITEBRO_IPHONE_STATE=self.state, LITEBRO_IPHONE_TIMEOUT="3", PYTHONIOENCODING="utf-8")
+        env = dict(os.environ, LITEBRO_IPHONE_STATE=self.state, LITEBRO_IPHONE_TIMEOUT="3", PYTHONIOENCODING="utf-8", **(env or {}))
         p = subprocess.run(self.cmd + [str(a) for a in args], env=env, cwd=cwd or self.work, timeout=timeout,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         out = p.stdout.decode("utf-8", "replace").lstrip("﻿").replace("\r\n", "\n")
@@ -178,6 +178,35 @@ def test_connect(t):
         t.eq(json.loads(read(t.state).decode("utf-8"))["screen"], ph.screen_url, "screen address kept")
         _, err = t.run("connect", "ftp://example.invalid/x/", code=1)
         t.has(err, "not an address of the phone")
+
+
+def test_key(t):
+    """«Полный доступ для Claude»: one key instead of the addresses; the secrets are worked out of it."""
+    import base64
+    code = "litebro-cloud:https://ppng.io/#" + base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+    files_token, screen_token = mock_phone.key_secrets(code)
+    with t.phone(connect=False, files_token=files_token, screen_token=screen_token) as ph:
+        env = {"LITEBRO_IPHONE_SCAN": "127.0.0.1:%d" % ph.files_port, "LITEBRO_IPHONE_SCREEN_PORT": str(ph.screen_port)}
+        out, _ = t.run("connect", code, "--lan", env=env)
+        t.has(out, "found   127.0.0.1 in this network")
+        t.has(out, "files   ok, whole phone")
+        t.has(out, "screen  ok")
+        with open(t.state, encoding="utf-8") as f:
+            st = json.load(f)
+        t.eq(st.get("files"), ph.files_url, "files address")
+        t.eq(st.get("screen"), ph.screen_url, "screen address")
+        t.eq(st.get("code"), code, "kept key")
+        # later: connect alone finds it again by the kept key
+        out, _ = t.run("connect", "--lan", env=env)
+        t.has(out, "found   127.0.0.1")
+        out, _ = t.run("ls", "Media")
+        t.has(out, "DCIM")
+        # another key: the phone answers 404 to its secrets, so it is not found
+        other = "litebro-cloud:https://ppng.io/#" + base64.urlsafe_b64encode(bytes(range(1, 33))).decode().rstrip("=")
+        _, err = t.run("connect", other, "--lan", code=2, env=env)
+        t.has(err, "not found in this network")
+        _, err = t.run("connect", "litebro-cloud:https://ppng.io/#short", code=1, env=env)
+        t.has(err, "cut or changed")
 
 
 def test_status(t):
@@ -1407,7 +1436,7 @@ def test_wait(t):
         t.ok(time.time() - started < 20, "it returns as soon as the phone is back")
 
 
-TESTS = [test_help_and_misuse, test_connect, test_status, test_listing, test_reading, test_get, test_put, test_changes,
+TESTS = [test_help_and_misuse, test_connect, test_key, test_status, test_listing, test_reading, test_get, test_put, test_changes,
          test_shot, test_watch, test_touch, test_look, test_own, test_page, test_text, test_button, test_mouse, test_keys,
          test_install, test_wait]
 

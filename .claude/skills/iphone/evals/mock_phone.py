@@ -38,6 +38,19 @@ def token():
     return secrets.token_urlsafe(16)
 
 
+def key_secrets(code):
+    """ClaudeAccess.secret: the two secrets of «Полный доступ для Claude» out of the key (litebro-cloud:…#<key>)."""
+    import base64
+    import hashlib
+    import hmac
+    key = code.rsplit("#", 1)[1]
+    raw = base64.urlsafe_b64decode(key + "=" * (-len(key) % 4))
+
+    def one(label):
+        return base64.urlsafe_b64encode(hmac.new(raw, label.encode(), hashlib.sha256).digest()[:16]).decode().rstrip("=")
+    return one("litebro files"), one("litebro screen")
+
+
 def nfd(s):
     """Names as iOS stores them: decomposed (й is и and a breve). APFS finds a name in either form."""
     return unicodedata.normalize("NFD", s)

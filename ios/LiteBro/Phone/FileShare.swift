@@ -56,14 +56,15 @@ final class FileShare: ObservableObject {
         }
     }
 
-    private func run(minutes: Int, readOnly: Bool, cloud: Bool) {
+    /// Without asking: the caller (`ClaudeAccess`) has asked Face ID itself. `token`: a fixed secret instead of a new one
+    func run(minutes: Int, readOnly: Bool, cloud: Bool, token fixed: String? = nil) {
         stop()
         // Through the cloud the server is asked at 127.0.0.1: the mobile network is enough
         guard let ip = MiniHTTP.address() ?? (cloud ? "127.0.0.1" : nil) else {
             error = L("Телефон не подключён к сети Wi-Fi.")
             return
         }
-        let token = MiniHTTP.token()
+        let token = fixed ?? MiniHTTP.token()
         let s = MiniHTTP()
         let root = self.root
         do {
@@ -102,6 +103,8 @@ final class FileShare: ObservableObject {
 
     func stop() {
         if CloudRelay.shared.running { CloudRelay.shared.stop() }
+        // The time of the full access for Claude is the files' time: everything else goes with them
+        ClaudeAccess.shared.filesStopped()
         port = nil
         token = nil
         timer?.invalidate()

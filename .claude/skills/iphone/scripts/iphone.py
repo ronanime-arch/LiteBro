@@ -5,14 +5,18 @@
 import base64
 import datetime
 import fnmatch
+import hashlib
+import hmac
 import http.client
 import json
 import os
 import plistlib
 import select
 import socket
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -21,6 +25,10 @@ import xml.etree.ElementTree as ET
 HELP = """iphone - the user's iPhone through LiteBro for iOS. Addresses come from the phone: LiteBro,
 menu "...", "Access from PC" (files: port 8080 or 8082-8089, screen: port 8081).
 
+  connect <key>                the key from the phone ("Full access for Claude", litebro-cloud:...): works the
+                               addresses out of it, finds the phone in this network, else goes through the cloud
+                               (--lan: only this network; --cloud: only the cloud). The key is kept: later
+                               "connect" alone finds the phone again (new IP, cloud or home)
   connect <url> [<url>]        remember the files and/or screen address and check them
                                (or --files <url> --screen <url> to say which is which)
   status                       what answers now: files, taps, screen, the app's build
@@ -1877,6 +1885,8 @@ def report(state, as_json=False):
         else:
             lines.append("files   " + p["why"])
             code = code or 4
+            if state.get("code"):
+                lines.append("find    iphone connect (finds the phone again by the kept key: new IP, home or cloud)")
         server.close()
     else:
         lines.append("files   not set")
@@ -1899,8 +1909,174 @@ def report(state, as_json=False):
     return code
 
 
+# --- the key: one code from the phone instead of the addresses ---
+
+KEY_PREFIX = "litebro-cloud:"
+FILE_PORTS = [8080] + list(range(8082, 8090))
+SCREEN_PORT = 8081
+
+
+def parse_key(code):
+    """(relay, key bytes) of litebro-cloud:<relay>/#<key>"""
+    code = code.strip()
+    if not code.startswith(KEY_PREFIX) or "#" not in code:
+        raise Fail(1, "not a key of LiteBro: it looks like litebro-cloud:https://ppng.io/#<key>")
+    relay, key = code[len(KEY_PREFIX):].rsplit("#", 1)
+    try:
+        raw = base64.urlsafe_b64decode(key + "=" * (-len(key) % 4))
+    except ValueError:
+        raw = b""
+    if len(raw) != 32:
+        raise Fail(1, "the key is cut or changed: copy it again on the phone")
+    return relay.rstrip("/"), raw
+
+
+def secret_of(key, label):
+    """The secret of an address, as the phone makes it (ClaudeAccess.secret): 16 bytes of HMAC-SHA256, base64url."""
+    mac = hmac.new(key, label.encode(), hashlib.sha256).digest()[:16]
+    return base64.urlsafe_b64encode(mac).decode().rstrip("=")
+
+
+def local_networks():
+    """The private IPv4 addresses of this machine: the phone is looked for in their /24."""
+    ips = set()
+    for target in ("10.255.255.255", "172.31.255.255", "192.168.255.255"):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((target, 1))
+            ips.add(s.getsockname()[0])
+        except OSError:
+            pass
+        finally:
+            s.close()
+    try:
+        ips.update(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+
+    def private(ip):
+        a = [int(x) for x in ip.split(".")]
+        return a[0] == 10 or (a[0] == 172 and 16 <= a[1] < 32) or (a[0] == 192 and a[1] == 168)
+    return sorted(ip for ip in ips if ip.count(".") == 3 and private(ip))
+
+
+def answers_as_files(host, port, token, timeout=1.5):
+    server = Server("http://%s:%d/%s/" % (host, port, token), timeout=timeout)
+    try:
+        status, _, _ = server.request("GET", server.base)
+        return status == 200
+    except Fail:
+        return False
+    finally:
+        server.close()
+
+
+def find_phone(token, hint=None):
+    """(host, port) of the phone's files in this network, or None. The last host first, then every /24 around."""
+    # LITEBRO_IPHONE_SCAN: hosts to try instead of the networks around, host or host:port (for tests)
+    listed = [h.strip() for h in (os.environ.get("LITEBRO_IPHONE_SCAN") or "").split(",") if h.strip()]
+    for h in listed:
+        if ":" in h:
+            host, port = h.rsplit(":", 1)
+            if answers_as_files(host, int(port), token):
+                return host, int(port)
+    listed = [h for h in listed if ":" not in h]
+    if hint and not os.environ.get("LITEBRO_IPHONE_SCAN"):
+        for port in FILE_PORTS:
+            if answers_as_files(hint, port, token):
+                return hint, port
+    hosts = listed
+    if not hosts and not os.environ.get("LITEBRO_IPHONE_SCAN"):
+        mine = local_networks()
+        for ip in mine:
+            net = ip.rsplit(".", 1)[0]
+            hosts += ["%s.%d" % (net, i) for i in range(1, 255) if "%s.%d" % (net, i) not in mine]
+    for ports in ([8080], FILE_PORTS[1:]):
+        open_ = []
+        lock = threading.Lock()
+        jobs = [(h, p) for h in hosts for p in ports]
+
+        def work():
+            while True:
+                with lock:
+                    if not jobs:
+                        return
+                    h, p = jobs.pop()
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(0.6)
+                try:
+                    if s.connect_ex((h, p)) == 0:
+                        with lock:
+                            open_.append((h, p))
+                except OSError:
+                    pass
+                finally:
+                    s.close()
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(min(128, len(jobs)) or 1)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for h, p in sorted(open_):
+            if answers_as_files(h, p, token):
+                return h, p
+    return None
+
+
+def through_cloud(code):
+    """The cloud bridge (iphone-cloud.py) started with the key: (files port, screen port) at 127.0.0.1."""
+    bridge = os.path.join(os.path.dirname(os.path.abspath(__file__)), "iphone-cloud.py")
+    r = subprocess.run([sys.executable, bridge, "start", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       timeout=120, env=dict(os.environ, LITEBRO_CLOUD=code))
+    if r.returncode != 0:
+        raise Fail(2, "not found in this network, and not through the cloud either: %s"
+                   % (r.stderr.decode("utf-8", "replace").strip().replace("error: ", "") or "the bridge failed"))
+    state_file = os.environ.get("LITEBRO_CLOUD_STATE") or os.path.join(os.path.expanduser("~"), ".litebro-cloud.json")
+    with open(state_file, encoding="utf-8") as f:
+        bridge_state = json.load(f)
+    return int(bridge_state["files_port"]), int(bridge_state["screen_port"])
+
+
+def connect_by_key(code, opt):
+    global TIMEOUT
+    relay, key = parse_key(code)
+    files_token, screen_token = secret_of(key, "litebro files"), secret_of(key, "litebro screen")
+    state = load_state()
+    hint = None
+    if state.get("files") and not state.get("cloud"):
+        hint = urllib.parse.urlsplit(state["files"]).hostname
+    found = None if "cloud" in opt else find_phone(files_token, hint)
+    state = {"code": code}
+    if found:
+        host, port = found
+        state.update(files="http://%s:%d/%s/" % (host, port, files_token),
+                     screen="http://%s:%d/%s/" % (host, int(os.environ.get("LITEBRO_IPHONE_SCREEN_PORT") or SCREEN_PORT),
+                                                  screen_token), cloud=False)
+        out("found   %s in this network" % host)
+    elif "lan" in opt:
+        raise Fail(2, "the phone is not found in this network: on the phone LiteBro, menu \"...\", \"Access from PC\", "
+                      "\"Full access for Claude\" (and LiteBro on the screen, the phone in the same Wi-Fi)")
+    else:
+        files_port, screen_port = through_cloud(code)
+        state.update(files="http://127.0.0.1:%d/%s/" % (files_port, files_token),
+                     screen="http://127.0.0.1:%d/%s/" % (screen_port, screen_token), cloud=True)
+        if not os.environ.get("LITEBRO_IPHONE_TIMEOUT"):
+            TIMEOUT = 40.0
+        out("found   through the cloud (%s); each request takes about a second" % relay)
+    save_state(state)
+    code_ = report(state)
+    out("saved   " + STATE)
+    return code_
+
+
 def cmd_connect(argv):
-    pos, opt = parse(argv, options=("files", "screen"))
+    pos, opt = parse(argv, options=("files", "screen"), flags=("lan", "cloud"))
+    keys = [p for p in pos if p.strip().startswith(KEY_PREFIX)]
+    if keys or (not pos and not ("files" in opt or "screen" in opt)):
+        code = keys[0] if keys else (os.environ.get("LITEBRO_CLOUD") or load_state().get("code"))
+        if not code:
+            raise Fail(1, "connect <key>: the key the phone gives for Claude (litebro-cloud:...), or the addresses")
+        return connect_by_key(code, opt)
     if len(pos) > 2 or not (pos or opt):
         raise Fail(1, "connect <address> [<address>], or connect --files <address> --screen <address>: "
                       "the addresses the phone shows")
@@ -1917,6 +2093,8 @@ def cmd_connect(argv):
         if kind is None:
             raise Fail(1, "%s: %s" % (url, why))
         state[kind] = Server(full(url)).url
+    if not any(urllib.parse.urlsplit(state.get(k) or "").hostname == "127.0.0.1" for k in ("files", "screen")):
+        state.pop("cloud", None)
     state.pop("shot", None)
     save_state(state)
     code = report(state)
@@ -2055,6 +2233,9 @@ def main(argv):
     if not argv or argv[0] in ("help", "--help", "-h"):
         out(HELP)
         return 0
+    global TIMEOUT
+    if not os.environ.get("LITEBRO_IPHONE_TIMEOUT") and load_state().get("cloud"):
+        TIMEOUT = 40.0  # through the cloud every request goes to the relay and back twice
     command = COMMANDS.get(argv[0])
     if not command:
         note("iphone: unknown command %s (see: iphone help)" % argv[0])

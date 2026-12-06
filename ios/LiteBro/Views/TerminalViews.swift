@@ -161,7 +161,12 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
 
     @Published var state = State.idle
     @Published var note: String?
-    let view: SwiftTerm.TerminalView
+    /// The keyboard is up for this terminal
+    @Published private(set) var keyboardUp = false
+    let view: LiteTerminalView
+    /// Face ID is being asked: a second start (onAppear runs twice in a sheet) would ask again
+    private var unlocking = false
+    private var keyboardWatch: [NSObjectProtocol] = []
     private var connection: SSHConnection?
     private(set) var host: SSHHost
     private var usedPassword: String?
@@ -172,27 +177,41 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
 
     init(host: SSHHost) {
         self.host = host
-        view = SwiftTerm.TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480),
-                                      font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular))
+        view = LiteTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480),
+                                font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular))
         super.init()
         view.terminalDelegate = self
+        let nc = NotificationCenter.default
+        keyboardWatch = [
+            nc.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.keyboardUp = self.view.isFirstResponder
+            },
+            nc.addObserver(forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.keyboardUp = false
+            },
+        ]
         view.nativeBackgroundColor = UIColor(white: 0.07, alpha: 1)
         view.nativeForegroundColor = UIColor(white: 0.92, alpha: 1)
     }
 
     /// Key first if this computer has it, then the saved password; else the password is asked
     func start() {
-        guard state != .connecting && state != .open else { return }
+        guard state != .connecting && state != .open && !unlocking else { return }
         let store = SSHStore.shared
         if host.useKey && store.hasKey {
+            unlocking = true
             store.key { [weak self] k in
                 guard let self else { return }
+                self.unlocking = false
                 guard let k else { return self.state = .closed(L("Вход отменён.")) }
                 self.connect([.key(k)])
             }
         } else if store.hasPassword(host) {
+            unlocking = true
             store.password(host) { [weak self] p in
                 guard let self else { return }
+                self.unlocking = false
                 guard let p else { return self.state = .asking }
                 self.usedPassword = p
                 self.connect([.password(p)])
@@ -303,6 +322,11 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
 
     func send(_ text: String) { connection?.send(Array(text.utf8)) }
 
+    /// SwiftTerm's own keyboard button swaps keyboards; this one puts the keyboard away (and back)
+    func toggleKeyboard() {
+        if view.isFirstResponder { _ = view.resignFirstResponder() } else { _ = view.becomeFirstResponder() }
+    }
+
     // MARK: TerminalViewDelegate
 
     func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
@@ -324,10 +348,67 @@ final class TerminalSession: NSObject, ObservableObject, TerminalViewDelegate {
     func rangeChanged(source: SwiftTerm.TerminalView, startY: Int, endY: Int) {}
 }
 
+/// SwiftTerm's view that scrolls a full-screen program by finger. When the program asked for the mouse
+/// (tmux with `mouse on`, Claude Code), SwiftTerm turns a drag into a held mouse button — tmux selects text
+/// and nothing scrolls. A vertical drag is sent as the mouse wheel instead, a line per text row moved;
+/// without the mouse mode SwiftTerm scrolls its own history as before.
+final class LiteTerminalView: SwiftTerm.TerminalView {
+    private var wheel: UIPanGestureRecognizer?
+    private var wheelRest: CGFloat = 0
+
+    override init(frame: CGRect, font: UIFont?) {
+        super.init(frame: frame, font: font)
+        let g = UIPanGestureRecognizer(target: self, action: #selector(wheelPan(_:)))
+        g.maximumNumberOfTouches = 1
+        wheel = g
+        super.addGestureRecognizer(g)
+        for other in gestureRecognizers ?? [] where other !== g && other is UIPanGestureRecognizer { other.require(toFail: g) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// SwiftTerm adds its drag recognizers when the program turns the mouse on: they wait for the wheel
+    override func addGestureRecognizer(_ g: UIGestureRecognizer) {
+        super.addGestureRecognizer(g)
+        if let w = wheel, g !== w, g is UIPanGestureRecognizer { g.require(toFail: w) }
+    }
+
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard g === wheel, let p = g as? UIPanGestureRecognizer else { return super.gestureRecognizerShouldBegin(g) }
+        guard getTerminal().mouseMode != .off else { return false }
+        let v = p.velocity(in: self)
+        return abs(v.y) > abs(v.x)
+    }
+
+    @objc private func wheelPan(_ g: UIPanGestureRecognizer) {
+        let t = getTerminal()
+        let rowHeight = max(bounds.height / CGFloat(max(t.rows, 1)), 8)
+        switch g.state {
+        case .began:
+            wheelRest = 0
+        case .changed:
+            wheelRest += g.translation(in: self).y
+            g.setTranslation(.zero, in: self)
+            let p = g.location(in: self)
+            let col = min(max(Int(p.x / max(bounds.width / CGFloat(max(t.cols, 1)), 1)), 0), t.cols - 1)
+            let row = min(max(Int((p.y - contentOffset.y) / rowHeight), 0), t.rows - 1)
+            while abs(wheelRest) >= rowHeight {
+                // Finger down shows what was above: wheel up (button 4), as a page under the finger
+                let up = wheelRest > 0
+                t.sendEvent(buttonFlags: t.encodeButton(button: up ? 4 : 5, release: false, shift: false, meta: false, control: false),
+                            x: col, y: row)
+                wheelRest += up ? -rowHeight : rowHeight
+            }
+        default:
+            wheelRest = 0
+        }
+    }
+}
+
 private struct TerminalHost: UIViewRepresentable {
-    let view: SwiftTerm.TerminalView
-    func makeUIView(context: Context) -> SwiftTerm.TerminalView { view }
-    func updateUIView(_ v: SwiftTerm.TerminalView, context: Context) {}
+    let view: LiteTerminalView
+    func makeUIView(context: Context) -> LiteTerminalView { view }
+    func updateUIView(_ v: LiteTerminalView, context: Context) {}
 }
 
 /// The terminal itself, with the sign-in form and the connection's state over it

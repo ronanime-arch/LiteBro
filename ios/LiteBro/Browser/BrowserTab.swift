@@ -50,6 +50,15 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     private var endedWithReason: Date?
     /// The tiles are shown as the place before the first page (Back led there), not over a page
     @Published private(set) var homeIsStart = false
+    /// The server of a Claude tab (`ClaudeHub` instead of a page), and its connection while the tab lives
+    var claudeHost: UUID?
+    @Published private(set) var claude: ClaudeLink?
+
+    func makeClaude() {
+        guard claude == nil, let id = claudeHost, let h = SSHStore.shared.hosts.first(where: { $0.id == id }) else { return }
+        claude = ClaudeLink(host: h)
+    }
+
     /// A test tab from the computer (`Probe`): its web view is not swapped for a usual one behind the tester's back
     var keepsWebView = false
     private var watches: [NSKeyValueObservation] = []
@@ -61,6 +70,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     var displayTitle: String {
+        if let id = claudeHost {
+            return "Claude · " + (SSHStore.shared.hosts.first { $0.id == id }?.name ?? "")
+        }
         if showsHome && webView?.url == nil { return L("Новая вкладка") }
         return title.isEmpty ? (url?.host ?? url?.absoluteString ?? L("Новая вкладка")) : title
     }

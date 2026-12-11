@@ -25,8 +25,13 @@ CONF = os.path.join(HOME, ".config", "litebro")
 CACHE = os.path.join(HOME, ".cache", "litebro")
 STATE = os.path.join(CACHE, "state")
 SECRETS = os.path.join(HOME, ".secrets")
-KIT = 3  # = VERSION in build.py (build.py checks)
-CLAUDE = "claude --continue || claude; exec bash -l"
+KIT = 4  # = VERSION in build.py (build.py checks)
+# A window's command runs with the tmux server's PATH, which may come from an SSH exec without a login
+# shell: then claude (~/.local/bin and the like) is not found (user bug 2026-12-11: «claude: command not found»
+# in a new agent window)
+PATHS = 'export PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/.npm-global/bin:$HOME/.bun/bin:/usr/local/bin:$PATH"; '
+CLAUDE = PATHS + "claude --continue || claude; exec bash -l"
+NEW = PATHS + "claude; exec bash -l"
 
 
 def run(*cmd, check=False):
@@ -303,10 +308,10 @@ def ensure(repo, new=False):
     d = repo_dir(repo)
     s = name_of(repo)
     if subprocess.call(["tmux", "has-session", "-t", "=" + s], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
-        cmd = "claude; exec bash -l" if new else CLAUDE
+        cmd = NEW if new else CLAUDE
         run("tmux", "new-session", "-d", "-s", s, "-c", d, "-n", "main", cmd, check=True)
     elif new:
-        run("tmux", "new-window", "-t", "=" + s + ":", "-c", d, "-n", "new", "claude; exec bash -l", check=True)
+        run("tmux", "new-window", "-t", "=" + s + ":", "-c", d, "-n", "new", NEW, check=True)
     return s
 
 
@@ -392,7 +397,7 @@ def agent(args):
     n = args[1] if len(args) > 1 else "agent%d" % (len(windows(s, {})) + 1)
     if not re.fullmatch(r"[\w\-]{1,20}", n):
         sys.exit("bad name")
-    run("tmux", "new-window", "-t", "=" + s + ":", "-c", path, "-n", n, "claude; exec bash -l", check=True)
+    run("tmux", "new-window", "-t", "=" + s + ":", "-c", path, "-n", n, NEW, check=True)
 
 
 def restart(args):

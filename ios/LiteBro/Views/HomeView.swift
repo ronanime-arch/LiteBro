@@ -26,9 +26,11 @@ struct HomeView: View {
                 SafeModeNotice(sheet: $sheet)
                 LazyVGrid(columns: columns, spacing: 18) {
                     ForEach(tiles.tiles) { t in
-                        TileView(tile: t)
-                            // A tile with links is a folder: its pages with their pictures
-                            .onTapGesture { if t.links.isEmpty { open(t.url, in: tab) } else { folder = t } }
+                        // A tile with links is a folder: its pages with their pictures. A Button and not
+                        // onTapGesture: with the context menu the tap gesture lost taps to the long press
+                        // (user bug 2026-12-11: tiles opened only from the menu)
+                        Button { if t.links.isEmpty { open(t.url, in: tab) } else { folder = t } } label: { TileView(tile: t) }
+                            .buttonStyle(.plain)
                             .contextMenu { menu(t) }
                     }
                     Button { editing = Tile(name: "", url: "http://localhost:3000") } label: {

@@ -94,7 +94,9 @@ final class Browser: NSObject, ObservableObject {
             }
             return c
         }()
-        let w = WKWebView(frame: .zero, configuration: c)
+        // Never zero-sized: UIKit threw «!CGSizeEqualToSize(size, CGSizeZero)» during layout right after a tab's
+        // web view was made (user crashes 2026-12-11, switching to a restored tab); the container resizes it
+        let w = WKWebView(frame: UIScreen.main.bounds, configuration: c)
         w.allowsBackForwardNavigationGestures = true
         w.isFindInteractionEnabled = true
         w.isOpaque = false

@@ -100,7 +100,7 @@ struct ClaudeAccessBar: View {
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Color.orange)
+            .background(Color.orange.ignoresSafeArea(edges: .top))
         }
     }
 }

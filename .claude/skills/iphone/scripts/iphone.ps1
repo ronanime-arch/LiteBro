@@ -3211,7 +3211,9 @@ function Own-Build-Url {
     $ownAsset = $null
     foreach ($rel in @($parsedList.Value)) {
         if ((Field $rel 'tag_name') -ceq 'ios' -and (Field $rel 'draft') -eq $true) {
-            foreach ($item in @(Field $rel 'assets')) {
+            # (Field keeps a list one object: @() around it would make a list of that one list)
+            $assetList = Field $rel 'assets'
+            foreach ($item in @($assetList)) {
                 if ((Field $item 'name') -ceq $OwnFile) { $ownAsset = $item; break }
             }
             break

@@ -1,4 +1,5 @@
 import Foundation
+import NIOCore
 
 /// What `lb status` on the server says (ios/pi-kit/lb)
 struct PiStatus: Decodable {
@@ -183,9 +184,9 @@ final class PiLink: ObservableObject {
     }
 
     /// `lb <args>`; the answer comes on the main thread, and the state is read again
-    func run(_ args: [String], done: ((String) -> Void)? = nil) {
+    func run(_ args: [String], timeout: TimeAmount = .seconds(10), done: ((String) -> Void)? = nil) {
         guard let c = connection else { done?(L("Нет связи с сервером.")); return }
-        c.exec(Self.lb + " " + args.map(Self.quote).joined(separator: " ") + " 2>&1") { [weak self] out in
+        c.exec(Self.lb + " " + args.map(Self.quote).joined(separator: " ") + " 2>&1", timeout: timeout) { [weak self] out in
             DispatchQueue.main.async {
                 done?(out ?? L("Сервер не ответил."))
                 self?.refresh()

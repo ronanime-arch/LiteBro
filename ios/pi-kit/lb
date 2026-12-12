@@ -14,6 +14,8 @@ and in the terminal to attach to a repository's tmux session with Claude Code.
   lb unscroll <session>     only leave the history view of the active pane
   lb agent <session> [name] a new window with Claude in the session's folder
   lb close <session> <n>    close a window (agent) with all it runs; not the last one of the session
+  lb clone <repo>           clone into ~/work: a git URL, owner/name (GitHub) or a name (the owner of the
+                            GitHub repos already there); private ones need `gh auth login` on the server
   lb restart <unit>         restart a service listed in ~/.config/litebro/services
   lb job update|backup      run in the background, state in lb status
   lb reboot                 reboot the machine
@@ -26,7 +28,7 @@ CONF = os.path.join(HOME, ".config", "litebro")
 CACHE = os.path.join(HOME, ".cache", "litebro")
 STATE = os.path.join(CACHE, "state")
 SECRETS = os.path.join(HOME, ".secrets")
-KIT = 5  # = VERSION in build.py (build.py checks)
+KIT = 6  # = VERSION in build.py (build.py checks)
 # A window's command runs with the tmux server's PATH, which may come from an SSH exec without a login
 # shell: then claude (~/.local/bin and the like) is not found (user bug 2026-12-11: «claude: command not found»
 # in a new agent window)
@@ -411,6 +413,54 @@ def close(args):
     print("ok")
 
 
+def github_owner():
+    """the GitHub owner of the repos already in ~/work, so that a bare name is enough"""
+    for r in repos():
+        u = run("git", "-C", os.path.join(WORK, r["name"]), "remote", "get-url", "origin").strip()
+        m = re.search(r"github\.com[:/]([\w.\-]+)/", u)
+        if m:
+            return m.group(1)
+    return None
+
+
+def clone(args):
+    if len(args) != 1:
+        sys.exit("lb clone <url | owner/name | name>")
+    a = args[0].strip()
+    if re.fullmatch(r"(https://|git@|ssh://)[\w.@:/~\-]+", a):
+        url = a
+    elif re.fullmatch(r"[\w.\-]+/[\w.\-]+", a):
+        url = "https://github.com/" + a
+    elif re.fullmatch(r"[\w.\-]+", a):
+        owner = github_owner()
+        if not owner:
+            sys.exit("owner: write owner/name")
+        url = "https://github.com/" + owner + "/" + a
+    else:
+        sys.exit("bad address")
+    name = re.sub(r"\.git$", "", url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1])
+    if not re.fullmatch(r"[\w.\-]+", name) or name.startswith("."):
+        sys.exit("bad name")
+    d = os.path.join(WORK, name)
+    if os.path.exists(d):
+        sys.exit("exists: " + name)
+    os.makedirs(WORK, exist_ok=True)
+    # never wait for a password: there is no terminal to type it in
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes")
+    gh = shutil.which("gh")
+    m = re.fullmatch(r"https://github\.com/([\w.\-]+/[\w.\-]+?)(\.git)?/?", url)
+    if gh and m and subprocess.run([gh, "auth", "status"], capture_output=True).returncode == 0:
+        cmd = [gh, "repo", "clone", m.group(1), d]
+    else:
+        cmd = ["git", "clone", url, d]
+    p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        err = (p.stderr or p.stdout).strip().splitlines()
+        auth = any(w in (p.stderr or "") for w in ("Username", "Authentication", "Permission denied", "not found"))
+        sys.exit(("private: " if auth else "failed: ") + (err[-1] if err else ""))
+    print("cloned " + name)
+
+
 def restart(args):
     units = {u for _, u in service_list()}
     if len(args) != 1 or args[0] not in units:
@@ -454,7 +504,7 @@ def reboot(_):
 
 
 def main():
-    cmds = {"status": lambda a: status(), "attach": attach, "go": go, "window": window, "agent": agent, "close": close,
+    cmds = {"status": lambda a: status(), "attach": attach, "go": go, "window": window, "agent": agent, "close": close, "clone": clone,
             "restart": restart, "job": start_job, "reboot": reboot, "key": key, "unscroll": unscroll}
     a = sys.argv[1:]
     if not a or a[0] not in cmds:

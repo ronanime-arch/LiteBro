@@ -365,6 +365,13 @@
 "нет сессии" = "no session";
 "Новый агент" = "New agent";
 "Закрыть агента" = "Close agent";
+"Добавить репозиторий" = "Add repository";
+"Скачиваю репозиторий…" = "Downloading the repository…";
+"имя, владелец/имя или адрес git" = "name, owner/name or git address";
+"Сервер скачает его в ~/work. Просто имя — у того же владельца на GitHub, что и остальные." = "The server downloads it into ~/work. A bare name means the same GitHub owner as the others.";
+"Репозиторий закрытый, а сервер не вошёл в GitHub. Во вкладке «Терминал» попросите Claude: «поставь gh и войди в GitHub», затем добавьте снова." = "The repository is private and the server is not signed in to GitHub. On the Terminal tab ask Claude: “install gh and sign in to GitHub”, then add it again.";
+"Такая папка в ~/work уже есть." = "~/work already has such a folder.";
+"Не знаю владельца: напишите владелец/имя." = "Unknown owner: write owner/name.";
 "Claude спрашивает разрешение" = "Claude asks for permission";
 "Да" = "Yes";
 "Всегда" = "Always";

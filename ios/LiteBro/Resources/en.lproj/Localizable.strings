@@ -364,6 +364,7 @@
 "агента" = "agents";
 "нет сессии" = "no session";
 "Новый агент" = "New agent";
+"Закрыть агента" = "Close agent";
 "Claude спрашивает разрешение" = "Claude asks for permission";
 "Да" = "Yes";
 "Всегда" = "Always";

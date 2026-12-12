@@ -13,6 +13,7 @@ and in the terminal to attach to a repository's tmux session with Claude Code.
                             (1-9, Enter, Escape, Up, Down, Left, Right, Tab, BTab, C-c)
   lb unscroll <session>     only leave the history view of the active pane
   lb agent <session> [name] a new window with Claude in the session's folder
+  lb close <session> <n>    close a window (agent) with all it runs; not the last one of the session
   lb restart <unit>         restart a service listed in ~/.config/litebro/services
   lb job update|backup      run in the background, state in lb status
   lb reboot                 reboot the machine
@@ -25,7 +26,7 @@ CONF = os.path.join(HOME, ".config", "litebro")
 CACHE = os.path.join(HOME, ".cache", "litebro")
 STATE = os.path.join(CACHE, "state")
 SECRETS = os.path.join(HOME, ".secrets")
-KIT = 4  # = VERSION in build.py (build.py checks)
+KIT = 5  # = VERSION in build.py (build.py checks)
 # A window's command runs with the tmux server's PATH, which may come from an SSH exec without a login
 # shell: then claude (~/.local/bin and the like) is not found (user bug 2026-12-11: «claude: command not found»
 # in a new agent window)
@@ -400,6 +401,16 @@ def agent(args):
     run("tmux", "new-window", "-t", "=" + s + ":", "-c", path, "-n", n, NEW, check=True)
 
 
+def close(args):
+    if len(args) != 2 or not args[1].isdigit():
+        sys.exit("lb close <session> <index>")
+    # the last window would end the session, and the phone's terminal with it
+    if len(windows(args[0], {})) < 2:
+        sys.exit("last")
+    run("tmux", "kill-window", "-t", "=" + args[0] + ":" + args[1], check=True)
+    print("ok")
+
+
 def restart(args):
     units = {u for _, u in service_list()}
     if len(args) != 1 or args[0] not in units:
@@ -443,7 +454,7 @@ def reboot(_):
 
 
 def main():
-    cmds = {"status": lambda a: status(), "attach": attach, "go": go, "window": window, "agent": agent,
+    cmds = {"status": lambda a: status(), "attach": attach, "go": go, "window": window, "agent": agent, "close": close,
             "restart": restart, "job": start_job, "reboot": reboot, "key": key, "unscroll": unscroll}
     a = sys.argv[1:]
     if not a or a[0] not in cmds:

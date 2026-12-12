@@ -3,7 +3,7 @@
 Run after changing anything in ios/pi-kit:  python3 ios/pi-kit/build.py"""
 import base64, os, re
 here = os.path.dirname(os.path.abspath(__file__))
-VERSION = 4
+VERSION = 5
 # (file in the kit, where it goes, mode, keep the owner's copy if it exists)
 FILES = [
     ("lb", "$B/lb", "755", 0),

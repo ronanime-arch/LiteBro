@@ -372,6 +372,14 @@ private struct TerminalTab: View {
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(Color(white: w.active ? 0.2 : 0.12), in: RoundedRectangle(cornerRadius: 12))
                     }
+                    .contextMenu {
+                        // The last window is the session itself: closing it would end the terminal too
+                        if cur.windows.count > 1 {
+                            Button(role: .destructive) { pi.run(["close", cur.session, String(w.index)]) } label: {
+                                Label(L("Закрыть агента"), systemImage: "xmark")
+                            }
+                        }
+                    }
                 }
                 Button { pi.run(["agent", cur.session]) } label: {
                     Image(systemName: "plus").font(.footnote.weight(.semibold))

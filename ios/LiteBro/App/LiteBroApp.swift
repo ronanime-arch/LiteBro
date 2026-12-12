@@ -18,9 +18,13 @@ struct LiteBroApp: App {
 
     var body: some Scene {
         WindowGroup {
-            BrowserView()
-                // The full access for Claude is open: always in sight, with «Вернуть защиту»
-                .safeAreaInset(edge: .top, spacing: 0) { ClaudeAccessBar() }
+            // The full access for Claude is open: always in sight, with «Вернуть защиту». Above the browser and
+            // not in safeAreaInset: a navigation bar (the Claude remote's «‹ Назад») ignores that inset and
+            // stayed under the orange bar (user bug 2026-12-11)
+            VStack(spacing: 0) {
+                ClaudeAccessBar()
+                BrowserView()
+            }
                 .onAppear { Debug.step("first screen"); Debug.launched() }
                 .environmentObject(browser)
                 .environmentObject(tiles)

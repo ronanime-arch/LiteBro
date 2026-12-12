@@ -78,7 +78,9 @@ for ev, arg in (("UserPromptSubmit", "working"), ("PostToolUse", "working"), ("N
     hooks[ev] = lst
 perm = s.setdefault("permissions", {})
 deny = perm.setdefault("deny", [])
-for r in ("Read(~/.secrets/**)", "Edit(~/.secrets/**)", "Grep(~/.secrets/**)", "Glob(~/.secrets/**)",
+# Read rules cover Grep and Glob too; Claude Code warns that Grep/Glob rules never match, so drop old ones
+deny[:] = [r for r in deny if r not in ("Grep(~/.secrets/**)", "Glob(~/.secrets/**)")]
+for r in ("Read(~/.secrets/**)", "Edit(~/.secrets/**)",
           "Bash(cat ~/.secrets/:*)", "Bash(*.secrets*)", "Bash(with-secret:*)", "Bash(lb-secret:*)"):
     if r not in deny:
         deny.append(r)

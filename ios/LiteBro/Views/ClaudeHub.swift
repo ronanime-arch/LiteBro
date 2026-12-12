@@ -231,6 +231,9 @@ private struct ClaudeTab: View {
     @ObservedObject var link: ClaudeLink
     @ObservedObject var pi: PiLink
     @ObservedObject var term: TerminalSession
+    @State private var adding = false
+    @State private var address = ""
+    @State private var cloning = false
 
     var body: some View {
         List {
@@ -262,6 +265,13 @@ private struct ClaudeTab: View {
                                 Button { open(r.name, new: true) } label: { Label(L("Новая"), systemImage: "plus.bubble") }.tint(Look.accent)
                             }
                     }
+                    Button { address = ""; adding = true } label: {
+                        HStack {
+                            if cloning { ProgressView() } else { Image(systemName: "plus") }
+                            Text(cloning ? L("Скачиваю репозиторий…") : L("Добавить репозиторий"))
+                        }
+                    }
+                    .disabled(cloning)
                 } header: {
                     Text(L("Репозитории в ~/work"))
                 } footer: {
@@ -280,6 +290,35 @@ private struct ClaudeTab: View {
             }
         }
         .refreshable { pi.refresh() }
+        .alert(L("Добавить репозиторий"), isPresented: $adding) {
+            TextField(L("имя, владелец/имя или адрес git"), text: $address)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button(L("Отмена"), role: .cancel) {}
+            Button(L("Скачать")) { clone() }
+        } message: {
+            Text(L("Сервер скачает его в ~/work. Просто имя — у того же владельца на GitHub, что и остальные."))
+        }
+    }
+
+    /// `lb clone` on the server; a private repo needs the server signed in to GitHub
+    private func clone() {
+        let a = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !a.isEmpty else { return }
+        cloning = true
+        pi.run(["clone", a], timeout: .seconds(320)) { out in
+            cloning = false
+            let t = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.hasPrefix("cloned") { return }
+            if t.hasPrefix("private") {
+                link.said = L("Репозиторий закрытый, а сервер не вошёл в GitHub. Во вкладке «Терминал» попросите Claude: «поставь gh и войди в GitHub», затем добавьте снова.")
+            } else if t.hasPrefix("exists") {
+                link.said = L("Такая папка в ~/work уже есть.")
+            } else if t.hasPrefix("owner") {
+                link.said = L("Не знаю владельца: напишите владелец/имя.")
+            } else {
+                link.said = t.isEmpty ? L("Сервер ничего не ответил.") : t
+            }
+        }
     }
 
     /// The phone's tmux goes to the repo's session (made if needed); outside tmux the shell attaches to it

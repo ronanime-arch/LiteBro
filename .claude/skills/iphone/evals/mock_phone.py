@@ -912,8 +912,79 @@ class VirtualHID:
 
 
 URL_OK = set(string.ascii_letters + string.digits + "-._~:/?#[]@!$&'()*+,;=%")
-# FileShare.ownBuild: the one build a command from the computer may install
-OWN_BUILD = "https://github.com/ronanime-arch/LiteBro/releases/download/ios/LiteBro-PC-install.tipa"
+# FileShare.isOwnBuild: the one build a command from the computer may install, LiteBro-PC-install.tipa of the
+# draft release "ios", by the signed address GitHub redirects a download with a token to (FakeGitHub below)
+OWN_BUILD_HOST = "release-assets.githubusercontent.com"
+OWN_BUILD_PATH = "/github-production-release-asset/1392621808/"
+OWN_BUILD_NAME = "attachment; filename=LiteBro-PC-install.tipa"
+OWN_BUILD = ("https://release-assets.githubusercontent.com/github-production-release-asset/1392621808/"
+             "2cf0a927-0d52-4210-8bcf-44ca3c137ff6?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-12T01%3A10%3A08Z"
+             "&rscd=attachment%3B+filename%3DLiteBro-PC-install.tipa&rsct=application%2Foctet-stream&sig=c2lnbmVk")
+
+
+def is_own_build(url):
+    if not isinstance(url, str) or not set(url) <= URL_OK:
+        return False
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or u.netloc != OWN_BUILD_HOST or u.fragment or "#" in url:
+        return False
+    if not u.path.startswith(OWN_BUILD_PATH) or "/" in u.path[len(OWN_BUILD_PATH):]:
+        return False
+    names = [urllib.parse.unquote(q[5:].replace("+", " ")) for q in u.query.split("&") if q.startswith("rscd=")]
+    return names == [OWN_BUILD_NAME]
+
+
+class FakeGitHub:
+    """api.github.com for "iphone install": the releases of the repository (the draft "ios" only with a
+    token) and the asset download, answered with a redirect to OWN_BUILD."""
+    TOKEN = "test-token"
+
+    def __init__(self, draft=True, asset=True):
+        self.draft, self.asset, self.asked = draft, asset, []
+        gh = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                auth = self.headers.get("Authorization") or ""
+                gh.asked.append((self.path, auth, self.headers.get("Accept") or ""))
+                signed = auth in ("token " + gh.TOKEN, "Bearer " + gh.TOKEN)
+                base = "/repos/ronanime-arch/LiteBro/releases"
+                if self.path.startswith(base + "?"):
+                    rel = [{"tag_name": "v1.9.200", "draft": False, "assets": [
+                        {"id": 5, "name": "LiteBro-Setup.zip", "url": gh.url + base + "/assets/5"}]}]
+                    if gh.draft and signed:
+                        assets = [{"id": 6, "name": "LiteBro-iOS.zip", "url": gh.url + base + "/assets/6"}]
+                        if gh.asset:
+                            assets.append({"id": 7, "name": "LiteBro-PC-install.tipa", "url": gh.url + base + "/assets/7"})
+                        rel.insert(0, {"tag_name": "ios", "draft": True, "assets": assets})
+                    return self.answer(200, json.dumps(rel).encode())
+                if self.path == base + "/assets/7" and signed and gh.draft:
+                    if self.headers.get("Accept") != "application/octet-stream":
+                        return self.answer(200, b'{"name": "LiteBro-PC-install.tipa"}')
+                    self.send_response(302)
+                    self.send_header("Location", OWN_BUILD)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.answer(404 if not signed or self.path.startswith(base) else 401, b'{"message": "Not Found"}')
+
+            def answer(self, code, body):
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 class FilesHandler(Handler):
@@ -950,9 +1021,9 @@ class FilesHandler(Handler):
             drop_upload()
             m = self.json_body(body)
             url = m.get("url") if m else None
-            # Only LiteBro's own released build, by its exact address. Builds before that rule took any http(s)
+            # Only LiteBro's own build, by a signed address of its file (is_own_build). Builds before that rule took any http(s)
             # address URL(string:) of iOS 16 could read: no space, no letter outside ASCII, the scheme as written.
-            good = url == OWN_BUILD
+            good = is_own_build(url)
             if ph.old_build:
                 good = isinstance(url, str) and set(url) <= URL_OK and url.split(":", 1)[0] in ("http", "https") and "://" in url
             if not (ph.control and good):

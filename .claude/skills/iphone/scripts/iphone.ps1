@@ -88,7 +88,8 @@ menu "...", "Access from PC" (files: port 8080 or 8082-8089, screen: port 8081).
 
   log [--tail 60] [--launch]   LiteBro's own log on the phone (--launch: the last launch, and the one before
                                it when that one did not finish)
-  install                      TrollStore installs LiteBro's released build (the "ios" release): the whole-phone
+  install                      TrollStore installs LiteBro's build from the draft release "ios" (not public: needs
+                               a GitHub token of the owner, GH_TOKEN, GITHUB_TOKEN or gh signed in): the whole-phone
                                LiteBro.tipa; over the Browser build only with --whole-phone
   install <file.tipa>          put another build into LiteBro's folder on the phone, to open with TrollStore by hand
 
@@ -105,8 +106,10 @@ if ($env:LITEBRO_IPHONE_TIMEOUT) {
 }
 $RefusedWords = 'refused (nothing listens there: access is closed, its time is over, or the broadcast is not running)'
 $SilentWords = 'timeout (LiteBro is not on the screen, or the phone is asleep, in another network, or the address is wrong)'
-# The one address LiteBro on the phone takes for an install asked from a computer (FileShare.ownBuild)
-$OwnBuild = 'https://github.com/ronanime-arch/LiteBro/releases/download/ios/LiteBro-PC-install.tipa'
+# The build LiteBro on the phone takes for an install asked from a computer (FileShare.isOwnBuild): this file
+# of the draft release "ios", by the signed address GitHub gives for an hour to a download with a token
+$OwnRepo = 'ronanime-arch/LiteBro'
+$OwnFile = 'LiteBro-PC-install.tipa'
 $LogPaths = @('Media/LiteBro-Debug/log.txt', 'Debug/log.txt')
 $KeptWait = 0.4      # the kept picture is sent at once; what comes later than this is live
 $PaceWait = 0.15     # the phone encodes a picture at most every 0.12 s: changes closer than that are not all seen
@@ -3153,24 +3156,98 @@ function LiteBro-Documents($files) {
     return $appHome + '/Documents'
 }
 
+function GitHub-Token {
+    foreach ($tokenVar in @('GH_TOKEN', 'GITHUB_TOKEN')) {
+        $tokenText = [Environment]::GetEnvironmentVariable($tokenVar)
+        if ($tokenText) { return $tokenText.Trim() }
+    }
+    try {
+        $tokenText = (& gh auth token 2> $null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $tokenText) { return $tokenText }
+    } catch { }
+    return ''
+}
+
+# One GET to the GitHub API, redirects not followed: @{ Status; Location; Text }
+function GitHub-Get([string]$url, [string]$ghToken, [string]$accept) {
+    $ghRequest = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create($url)
+    $ghRequest.Method = 'GET'
+    $ghRequest.AllowAutoRedirect = $false
+    $ghRequest.Timeout = 30000
+    $ghRequest.ReadWriteTimeout = 30000
+    $ghRequest.UserAgent = 'litebro-iphone'
+    $ghRequest.Accept = $accept
+    $ghRequest.Headers.Add('Authorization', 'token ' + $ghToken)
+    $ghRequest.Headers.Add('X-GitHub-Api-Version', '2022-11-28')
+    try {
+        $ghResponse = [System.Net.HttpWebResponse]$ghRequest.GetResponse()
+    } catch {
+        $web = Web-Error $_
+        if (-not $web -or -not $web.Response) { Fail 2 ('GitHub did not answer: ' + (FailText $_)) }
+        $ghResponse = [System.Net.HttpWebResponse]$web.Response
+    }
+    try {
+        $ghStream = $ghResponse.GetResponseStream()
+        $ghReader = New-Object System.IO.StreamReader($ghStream, $Utf8)
+        try { $ghText = $ghReader.ReadToEnd() } finally { $ghReader.Close() }
+        return @{ Status = [int]$ghResponse.StatusCode; Location = $ghResponse.Headers['Location']; Text = $ghText }
+    } finally { $ghResponse.Close() }
+}
+
+# The signed address of LiteBro-PC-install.tipa of the draft release "ios": a draft is seen only with a token
+# of someone who may write to the repository, and the token goes only to the API, never to the phone (the
+# address it redirects to works for an hour without it)
+function Own-Build-Url {
+    $ghToken = GitHub-Token
+    if (-not $ghToken) {
+        Fail 1 'the iOS build is not public (a draft release): give a GitHub token of the owner in GH_TOKEN or sign in with gh (gh auth login), or pass a build file: iphone install <file.tipa>'
+    }
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+    $apiBase = 'https://api.github.com'
+    if ($env:LITEBRO_GITHUB_API) { $apiBase = $env:LITEBRO_GITHUB_API.TrimEnd('/') }
+    $listed = GitHub-Get ($apiBase + '/repos/' + $OwnRepo + '/releases?per_page=100') $ghToken 'application/vnd.github+json'
+    $parsedList = From-Json $listed.Text
+    if ($listed.Status -ne 200 -or -not $parsedList.Ok) { Fail 2 ('GitHub did not give the releases (' + $listed.Status + ')') }
+    $ownAsset = $null
+    foreach ($rel in @($parsedList.Value)) {
+        if ((Field $rel 'tag_name') -ceq 'ios' -and (Field $rel 'draft') -eq $true) {
+            # (Field keeps a list one object: @() around it would make a list of that one list)
+            $assetList = Field $rel 'assets'
+            foreach ($item in @($assetList)) {
+                if ((Field $item 'name') -ceq $OwnFile) { $ownAsset = $item; break }
+            }
+            break
+        }
+    }
+    if (-not $ownAsset) {
+        Fail 4 ('no ' + $OwnFile + ' in the draft release "ios" for this token: the token cannot see drafts (it must belong to the owner, with access to the repository) or the iOS build has not run yet')
+    }
+    $got = GitHub-Get ([string](Field $ownAsset 'url')) $ghToken 'application/octet-stream'
+    if (@(301, 302, 303, 307, 308) -notcontains $got.Status -or -not $got.Location) {
+        Fail 2 ('GitHub did not give the address of the build (' + $got.Status + ')')
+    }
+    return [string]$got.Location
+}
+
 function Cmd-Install($argv) {
     $a = Parse-Args $argv @('latest', 'whole-phone') $null $null
-    if ($a.Pos.Count -gt 1) { Fail 1 'install (the released build), or install <file.tipa> (a file for TrollStore, opened by hand)' }
+    if ($a.Pos.Count -gt 1) { Fail 1 'install (the build of the draft release ios), or install <file.tipa> (a file for TrollStore, opened by hand)' }
     $files = Need-Server 'files'
     if ($a.Pos.Count -eq 0 -and -not $a.Opt.ContainsKey('whole-phone') -and -not (Whole-Phone $files)) {
         Fail 1 "this phone has the build that shares only LiteBro's folder (LiteBro-Browser.tipa), and install puts the released LiteBro.tipa over it: the whole-phone build, which is not in Settings and cannot be the default browser. Ask the person first, then add --whole-phone. To stay on the Browser build, pass its file: iphone install LiteBro-Browser.tipa"
     }
     if ($a.Pos.Count -eq 0) {
-        # The phone installs by itself only LiteBro's own released build, and only this address of it
+        # The phone installs by itself only LiteBro's own build, by a signed address of its file on GitHub
+        $buildUrl = Own-Build-Url
         $o = New-Object System.Collections.Specialized.OrderedDictionary
-        $o['url'] = $OwnBuild
+        $o['url'] = $buildUrl
         $r = Send-Request $files 'POST' ($files.Base + '_install') ($Utf8.GetBytes((To-Json $o))) @{ 'Content-Type' = 'application/json' } 0 $null
         if ($r.Status -eq 403) { Fail 3 'the phone refused the install (403): it needs touch control switched on with the screen permission' }
         if ($r.Status -eq 409) {
             Fail 3 "the phone did not start the install (409): its command would open the system Magnifier, not TrollStore. Switch on URL Scheme in TrollStore's settings on the phone, then try again"
         }
         Check-Status $r.Status 'install' @(202)
-        Say ('asked the phone to install ' + $OwnBuild)
+        Say ('asked the phone to install ' + $OwnFile + ' of the draft release ios')
         Say 'TrollStore opens on the phone and installs it (the person confirms there if it asks). LiteBro closes: the person opens it again and opens access again, then connect with the new addresses.'
         return
     }
@@ -3182,7 +3259,7 @@ function Cmd-Install($argv) {
     $rel = PJoin (LiteBro-Documents $files) $name
     $size = Upload $files $full $rel
     Say ('uploaded ' + $rel + ' (' + $size + ' bytes)')
-    Say ('The phone installs by itself only the released build (iphone install). For this file the person opens the Files app on the phone, On My iPhone, LiteBro, ' + $name + ', Share, TrollStore, Install.')
+    Say ('The phone installs by itself only the build of the draft release ios (iphone install). For this file the person opens the Files app on the phone, On My iPhone, LiteBro, ' + $name + ', Share, TrollStore, Install.')
 }
 
 function Main($argv) {

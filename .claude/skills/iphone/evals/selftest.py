@@ -1366,58 +1366,81 @@ def test_keys(t):
 
 def test_install(t):
     own = mock_phone.OWN_BUILD
-    with t.phone() as ph:
-        # The phone installs by itself only LiteBro's own released build
-        out, _ = t.run("install")
-        t.has(out, "asked the phone to install " + own)
-        t.has(out, "TrollStore opens on the phone")
-        t.eq([x["url"] for x in ph.take_events() if x["kind"] == "install"], [own])
-        time.sleep(0.9)  # TrollStore put the build in LiteBro's place: the old addresses are gone
-        _, err = t.run("ls", code=2)
-        t.has(err, "refused")
-    with t.phone() as ph:
-        ph.installs = False
-        t.run("install", "--latest")
-        t.eq([x["url"] for x in ph.take_events()], [own])
-        # Any other build goes to the phone as a file, into LiteBro's own folder of the Files app
-        build = os.urandom(300 * 1024 + 11)
-        local = t.write("builds/LiteBro PR.tipa", build)
-        out, _ = t.run("install", local)
-        app = "Containers/Data/Application/0B9D7C2E-AAAA-4BBB-8CCC-DDDDEEEEFFFF"
-        t.has(out, "uploaded %s/Documents/LiteBro PR.tipa (%d bytes)" % (app, len(build)))
-        t.has(out, "TrollStore, Install")
-        t.eq(read(os.path.join(ph.root, *app.split("/"), "Documents", "LiteBro PR.tipa")) == build, True, "the build is in LiteBro's folder")
-        t.eq(ph.take_events(), [], "the phone was not asked to install it")
-        # The log does not say where LiteBro lives: its folder is found by its name
-        os.remove(os.path.join(ph.root, "Media", "LiteBro-Debug", "log.txt"))
-        t.run("install", local)
-        _, err = t.run("install", os.path.join(t.work, "none.tipa"), code=1)
-        t.has(err, "no such file here")
-        _, err = t.run("install", local, local, code=1)
-        # TrollStore's URL scheme is off: the command would open the system Magnifier, and the phone says so
-        ph.magnifier = True
-        _, err = t.run("install", code=3)
-        t.has(err, "Magnifier")
-        t.has(err, "URL Scheme")
-        t.eq(ph.take_events(), [])
-    with t.phone(whole=False) as ph:
-        # The Browser build: the released build is another kind, so it is not put over it without a word
-        _, err = t.run("install", code=1)
-        t.has(err, "LiteBro-Browser.tipa")
-        t.has(err, "--whole-phone")
-        t.eq(ph.take_events(), [], "the phone was not asked")
-        ph.installs = False
-        out, _ = t.run("install", "--whole-phone")
-        t.has(out, "asked the phone to install")
-        ph.take_events()
-        # The build that shares only LiteBro's folder: the file goes to its top
-        local = t.write("builds/y.tipa", b"y" * 10)
-        out, _ = t.run("install", local)
-        t.has(out, "uploaded y.tipa (10 bytes)")
-        t.eq(read(os.path.join(ph.root, "y.tipa")), b"y" * 10)
-    with t.phone(control=False) as ph:
-        _, err = t.run("install", code=3)
-        t.has(err, "refused the install (403)")
+    gh = mock_phone.FakeGitHub()
+    env = {"LITEBRO_GITHUB_API": gh.url, "GH_TOKEN": gh.TOKEN}
+    try:
+        with t.phone() as ph:
+            # The phone installs by itself only LiteBro's own build: the draft release "ios" is seen with the
+            # owner's token, and the phone gets the signed address GitHub redirects the download to
+            out, _ = t.run("install", env=env)
+            t.has(out, "asked the phone to install LiteBro-PC-install.tipa of the draft release ios")
+            t.has(out, "TrollStore opens on the phone")
+            t.eq([x["url"] for x in ph.take_events() if x["kind"] == "install"], [own])
+            t.eq([a for a in gh.asked if a[0].endswith("/assets/7")][-1][2], "application/octet-stream")
+            t.eq(all(a[1] == "token " + gh.TOKEN for a in gh.asked), True, "the token went with every request to the API")
+            time.sleep(0.9)  # TrollStore put the build in LiteBro's place: the old addresses are gone
+            _, err = t.run("ls", code=2)
+            t.has(err, "refused")
+        with t.phone() as ph:
+            ph.installs = False
+            t.run("install", "--latest", env=env)
+            t.eq([x["url"] for x in ph.take_events()], [own])
+            # A token that cannot see drafts: the build is not public, nothing is asked of the phone
+            _, err = t.run("install", env=dict(env, GH_TOKEN="someone-else"), code=4)
+            t.has(err, "draft release")
+            gh.asset = False
+            _, err = t.run("install", env=env, code=4)
+            t.has(err, "LiteBro-PC-install.tipa")
+            gh.asset = True
+            t.eq(ph.take_events(), [], "the phone was not asked")
+            # The phone itself takes no other address: the old public one, another repository, another file
+            for bad in ["https://github.com/ronanime-arch/LiteBro/releases/download/ios/LiteBro-PC-install.tipa",
+                        own.replace("1392621808", "1392621809"),
+                        own.replace("filename%3DLiteBro-PC-install.tipa", "filename%3DOther.tipa"),
+                        own.replace("https://release-assets.githubusercontent.com/", "https://release-assets.githubusercontent.com.evil/"),
+                        own.replace("1392621808/", "1392621808/x/")]:
+                t.eq(mock_phone.is_own_build(bad), False, bad)
+            # Any other build goes to the phone as a file, into LiteBro's own folder of the Files app
+            build = os.urandom(300 * 1024 + 11)
+            local = t.write("builds/LiteBro PR.tipa", build)
+            out, _ = t.run("install", local)
+            app = "Containers/Data/Application/0B9D7C2E-AAAA-4BBB-8CCC-DDDDEEEEFFFF"
+            t.has(out, "uploaded %s/Documents/LiteBro PR.tipa (%d bytes)" % (app, len(build)))
+            t.has(out, "TrollStore, Install")
+            t.eq(read(os.path.join(ph.root, *app.split("/"), "Documents", "LiteBro PR.tipa")) == build, True, "the build is in LiteBro's folder")
+            t.eq(ph.take_events(), [], "the phone was not asked to install it")
+            # The log does not say where LiteBro lives: its folder is found by its name
+            os.remove(os.path.join(ph.root, "Media", "LiteBro-Debug", "log.txt"))
+            t.run("install", local)
+            _, err = t.run("install", os.path.join(t.work, "none.tipa"), code=1)
+            t.has(err, "no such file here")
+            _, err = t.run("install", local, local, code=1)
+            # TrollStore's URL scheme is off: the command would open the system Magnifier, and the phone says so
+            ph.magnifier = True
+            _, err = t.run("install", env=env, code=3)
+            t.has(err, "Magnifier")
+            t.has(err, "URL Scheme")
+            t.eq(ph.take_events(), [])
+        with t.phone(whole=False) as ph:
+            # The Browser build: the whole-phone build is another kind, so it is not put over it without a word
+            _, err = t.run("install", env=env, code=1)
+            t.has(err, "LiteBro-Browser.tipa")
+            t.has(err, "--whole-phone")
+            t.eq(ph.take_events(), [], "the phone was not asked")
+            ph.installs = False
+            out, _ = t.run("install", "--whole-phone", env=env)
+            t.has(out, "asked the phone to install")
+            ph.take_events()
+            # The build that shares only LiteBro's folder: the file goes to its top
+            local = t.write("builds/y.tipa", b"y" * 10)
+            out, _ = t.run("install", local)
+            t.has(out, "uploaded y.tipa (10 bytes)")
+            t.eq(read(os.path.join(ph.root, "y.tipa")), b"y" * 10)
+        with t.phone(control=False) as ph:
+            _, err = t.run("install", env=env, code=3)
+            t.has(err, "refused the install (403)")
+    finally:
+        gh.close()
 
 
 def test_wait(t):

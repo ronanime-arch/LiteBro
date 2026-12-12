@@ -128,7 +128,8 @@ struct WebContainer: UIViewRepresentable {
 
     private func attach(to v: UIView) {
         webView.removeFromSuperview()
-        webView.frame = v.bounds
+        // A new container has no size yet: keep the web view's own until layout gives one (see makeWebView)
+        if !v.bounds.isEmpty { webView.frame = v.bounds } else { v.frame.size = webView.frame.size }
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         v.addSubview(webView)
     }

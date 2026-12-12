@@ -84,7 +84,8 @@ menu "...", "Access from PC" (files: port 8080 or 8082-8089, screen: port 8081).
 
   log [--tail 60] [--launch]   LiteBro's own log on the phone (--launch: the last launch, and the one before
                                it when that one did not finish)
-  install                      TrollStore installs LiteBro's released build (the "ios" release): the whole-phone
+  install                      TrollStore installs LiteBro's build from the draft release "ios" (not public: needs
+                               a GitHub token of the owner, GH_TOKEN, GITHUB_TOKEN or gh signed in): the whole-phone
                                LiteBro.tipa; over the Browser build only with --whole-phone
   install <file.tipa>          put another build into LiteBro's folder on the phone, to open with TrollStore by hand
 
@@ -98,8 +99,10 @@ except ValueError:
     TIMEOUT = 8.0
 REFUSED = "refused (nothing listens there: access is closed, its time is over, or the broadcast is not running)"
 SILENT = "timeout (LiteBro is not on the screen, or the phone is asleep, in another network, or the address is wrong)"
-# The one address LiteBro on the phone takes for an install asked from a computer (FileShare.ownBuild)
-OWN_BUILD = "https://github.com/ronanime-arch/LiteBro/releases/download/ios/LiteBro-PC-install.tipa"
+# The build LiteBro on the phone takes for an install asked from a computer (FileShare.isOwnBuild): this file
+# of the draft release "ios", by the signed address GitHub gives for an hour to a download with a token
+OWN_REPO = "ronanime-arch/LiteBro"
+OWN_FILE = "LiteBro-PC-install.tipa"
 LOGS = ["Media/LiteBro-Debug/log.txt", "Debug/log.txt"]
 
 
@@ -2176,10 +2179,66 @@ def litebro_documents(files):
     return home + "/Documents"
 
 
+def github_token():
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        if os.environ.get(name):
+            return os.environ[name].strip()
+    try:
+        r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=20)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def own_build_url():
+    """The signed address of LiteBro-PC-install.tipa of the draft release "ios": a draft is seen only with
+    a token of someone who may write to the repository, and the token goes only to the API, never to the
+    phone (the address it redirects to works for an hour without it)."""
+    import urllib.error
+    import urllib.request
+    token = github_token()
+    if not token:
+        raise Fail(1, "the iOS build is not public (a draft release): give a GitHub token of the owner in GH_TOKEN "
+                      "or sign in with gh (gh auth login), or pass a build file: iphone install <file.tipa>")
+    api = (os.environ.get("LITEBRO_GITHUB_API") or "https://api.github.com").rstrip("/")
+    head = {"Authorization": "token " + token, "User-Agent": "litebro-iphone", "X-GitHub-Api-Version": "2022-11-28"}
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener(Stay)
+    try:
+        with opener.open(urllib.request.Request(api + "/repos/%s/releases?per_page=100" % OWN_REPO,
+                                                headers=dict(head, Accept="application/vnd.github+json")), timeout=30) as r:
+            releases = json.loads(r.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise Fail(2, "GitHub did not give the releases: %s" % e)
+    asset = None
+    for rel in releases:
+        if rel.get("tag_name") == "ios" and rel.get("draft"):
+            asset = next((a for a in rel.get("assets") or [] if a.get("name") == OWN_FILE), None)
+            break
+    if not asset:
+        raise Fail(4, "no %s in the draft release \"ios\" for this token: the token cannot see drafts (it must "
+                      "belong to the owner, with access to the repository) or the iOS build has not run yet" % OWN_FILE)
+    try:
+        r = opener.open(urllib.request.Request(asset["url"], headers=dict(head, Accept="application/octet-stream")), timeout=30)
+        r.close()
+        raise Fail(2, "GitHub gave the file itself instead of its address")
+    except urllib.error.HTTPError as e:
+        where = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) else None
+        if not where:
+            raise Fail(2, "GitHub did not give the address of the build (%d)" % e.code)
+        return where
+    except (urllib.error.URLError, OSError) as e:
+        raise Fail(2, "GitHub did not give the address of the build: %s" % e)
+
+
 def cmd_install(argv):
     pos, opt = parse(argv, flags=("latest", "whole-phone"))
     if len(pos) > 1:
-        raise Fail(1, "install (the released build), or install <file.tipa> (a file for TrollStore, opened by hand)")
+        raise Fail(1, "install (the build of the draft release ios), or install <file.tipa> (a file for TrollStore, opened by hand)")
     files = need("files")
     if not pos and "whole-phone" not in opt and not whole_phone(files):
         raise Fail(1, "this phone has the build that shares only LiteBro's folder (LiteBro-Browser.tipa), and install puts "
@@ -2187,8 +2246,9 @@ def cmd_install(argv):
                       "default browser. Ask the person first, then add --whole-phone. To stay on the Browser build, pass "
                       "its file: iphone install LiteBro-Browser.tipa")
     if not pos:
-        # The phone installs by itself only LiteBro's own released build, and only this address of it
-        status, _, _ = files.request("POST", files.base + "_install", body=json.dumps({"url": OWN_BUILD}).encode("utf-8"),
+        # The phone installs by itself only LiteBro's own build, by a signed address of its file on GitHub
+        url = own_build_url()
+        status, _, _ = files.request("POST", files.base + "_install", body=json.dumps({"url": url}).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
         if status == 403:
             raise Fail(3, "the phone refused the install (403): it needs touch control switched on with the screen permission")
@@ -2196,7 +2256,7 @@ def cmd_install(argv):
             raise Fail(3, "the phone did not start the install (409): its command would open the system Magnifier, not "
                           "TrollStore. Switch on URL Scheme in TrollStore's settings on the phone, then try again")
         check(status, "install", ok=(202,))
-        out("asked the phone to install " + OWN_BUILD)
+        out("asked the phone to install " + OWN_FILE + " of the draft release ios")
         return out("TrollStore opens on the phone and installs it (the person confirms there if it asks). LiteBro closes: "
                    "the person opens it again and opens access again, then connect with the new addresses.")
     source = pos[0]
@@ -2207,7 +2267,7 @@ def cmd_install(argv):
     rel = join(litebro_documents(files), name)
     size = upload(files, source, rel)
     out("uploaded %s (%d bytes)" % (rel, size))
-    out("The phone installs by itself only the released build (iphone install). For this file the person opens the "
+    out("The phone installs by itself only the build of the draft release ios (iphone install). For this file the person opens the "
         "Files app on the phone, On My iPhone, LiteBro, %s, Share, TrollStore, Install." % name)
 
 

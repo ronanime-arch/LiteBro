@@ -1,7 +1,8 @@
 # The iOS app (ios/): built on a Mac runner without signing, fake-signed with ldid and packed as
-# LiteBro.tipa for TrollStore. A pull request gets it as a download of the run;
-# every push to main replaces the file of the prerelease "ios" («LiteBro для iOS»): LiteBro-iOS.zip
-# with the .tipa inside (public files only in zip, user's rule 2026-11-25).
+# LiteBro.tipa for TrollStore. Not public (user's decision 2026-12-12: nobody else downloads it): a pull
+# request only checks that it builds (files of runs of a public repository are open to any GitHub account),
+# and every push to main replaces the DRAFT release "ios" («LiteBro для iOS»), which only the owner sees:
+# LiteBro-iOS.zip with the .tipa inside and LiteBro-PC-install.tipa for an install sent from the computer.
 name: iOS
 
 on:
@@ -69,30 +70,24 @@ jobs:
           rm -f LiteBro-iOS.zip && zip -q LiteBro-iOS.zip LiteBro.tipa LiteBro-Browser.tipa
           ls -l LiteBro.tipa LiteBro-Browser.tipa LiteBro-iOS.zip
 
-      - name: File of the run
-        uses: actions/upload-artifact@v4
-        with:
-          name: LiteBro-iOS
-          path: |
-            ios/LiteBro.tipa
-            ios/LiteBro-Browser.tipa
-          retention-days: 14
-
-      - name: Prerelease
+      - name: Draft release (not public)
         if: github.event_name != 'pull_request'
         working-directory: ios
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          # The same main build under the name the phone accepts for an update sent from the computer
+          set -e
+          # The same main build under the name the phone accepts for an install sent from the computer
           cp LiteBro.tipa LiteBro-PC-install.tipa
-          notes="LiteBro-iOS.zip для TrollStore на iOS 16: LiteBro.tipa — основная, ПК видит весь телефон, журнал запуска и падений встроен; LiteBro-Browser.tipa — можно сделать браузером по умолчанию, ПК видит только папку LiteBro. LiteBro-PC-install.tipa — та же основная сборка для обновления командой с ПК. Заменяется после каждого изменения папки ios/ в main."
-          if gh release view ios > /dev/null 2>&1; then
-            gh release upload ios LiteBro-iOS.zip LiteBro-PC-install.tipa --clobber
-            gh release edit ios --notes "$notes"
-            # Earlier builds put the bare .tipa there
-            gh release delete-asset ios LiteBro.tipa --yes 2> /dev/null || true
-          else
-            gh release create ios LiteBro-iOS.zip LiteBro-PC-install.tipa --target "$GITHUB_SHA" --prerelease \
-              --title "LiteBro для iOS (TrollStore)" --notes "$notes"
+          # Earlier builds published the prerelease "ios": never public again, with its tag
+          if public=$(gh api "repos/$REPO/releases/tags/ios" --jq .id 2> /dev/null); then
+            gh api -X DELETE "repos/$REPO/releases/$public"
           fi
+          gh api -X DELETE "repos/$REPO/git/refs/tags/ios" 2> /dev/null || true
+          old=$(gh api "repos/$REPO/releases?per_page=100" --jq '.[] | select(.draft and .tag_name == "ios") | .id')
+          notes="Черновик: виден только владельцу репозитория. LiteBro-iOS.zip для TrollStore на iOS 16: LiteBro.tipa — основная, ПК видит весь телефон, журнал запуска и падений встроен; LiteBro-Browser.tipa — можно сделать браузером по умолчанию, ПК видит только папку LiteBro. LiteBro-PC-install.tipa — та же основная сборка для установки командой с ПК (iphone install). Заменяется после каждого изменения папки ios/ в main. Не публиковать."
+          gh release create ios LiteBro-iOS.zip LiteBro-PC-install.tipa --draft --target "$GITHUB_SHA" \
+            --title "LiteBro для iOS (закрыто)" --notes "$notes"
+          for id in $old; do gh api -X DELETE "repos/$REPO/releases/$id"; done
+          gh api "repos/$REPO/releases?per_page=100" --jq '.[] | select(.tag_name == "ios") | {draft, name, assets: [.assets[].name]}'

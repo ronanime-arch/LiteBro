@@ -192,10 +192,26 @@ private final class DAVHandler: HTTPHandler {
     }
 
     /// Only LiteBro's own build is installed by a command from the computer: the address is sent over plain
-    /// HTTP, and what TrollStore installs gets the whole phone. The one file the iOS workflow publishes for it.
-    static let ownBuild = "https://github.com/ronanime-arch/LiteBro/releases/download/ios/LiteBro-PC-install.tipa"
+    /// HTTP, and what TrollStore installs gets the whole phone. The iOS workflow keeps the build in a draft
+    /// release (user's decision 2026-12-12: not public), so the computer asks GitHub with its token for the
+    /// file LiteBro-PC-install.tipa and sends the signed address GitHub redirects to (anyone may fetch it for
+    /// an hour): only such an address of a file of this repository (its id) with that name.
+    static let ownBuildHost = "release-assets.githubusercontent.com"
+    static let ownBuildPath = "/github-production-release-asset/1392621808/"
+    static let ownBuildName = "attachment; filename=LiteBro-PC-install.tipa"
 
-    private static func isOwnBuild(_ u: URL) -> Bool { u.absoluteString == ownBuild }
+    private static func isOwnBuild(_ u: URL) -> Bool {
+        guard let c = URLComponents(url: u, resolvingAgainstBaseURL: false), c.scheme == "https",
+              c.host == ownBuildHost, c.port == nil, c.user == nil, c.fragment == nil,
+              c.percentEncodedPath.hasPrefix(ownBuildPath),
+              !c.percentEncodedPath.dropFirst(ownBuildPath.count).contains("/"),
+              let query = c.percentEncodedQuery else { return false }
+        // rscd: the name GitHub gives the download (form encoding: + is a space)
+        let names = query.split(separator: "&").filter { $0.hasPrefix("rscd=") }.map {
+            $0.dropFirst(5).replacingOccurrences(of: "+", with: " ").removingPercentEncoding
+        }
+        return names.count == 1 && names[0] == ownBuildName
+    }
 
     // MARK: Request
 

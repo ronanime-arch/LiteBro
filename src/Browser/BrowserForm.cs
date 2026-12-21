@@ -575,6 +575,8 @@ sealed partial class BrowserForm : Form
             if (tab.Term != null && !TermPage.Is(core.Source)) StopTerm(tab);
             // A tab that was a terminal is an ordinary one once it leaves: a later /term there starts nothing
             if (tab.TermDir != null && !TermPage.Is(core.Source)) tab.TermDir = tab.TermCommand = null;
+            // Nor is a snapshot editor that went elsewhere: its picture goes
+            if (tab.Shot != null && !ShotPage.Is(core.Source) && core.Source != "about:blank") tab.Shot = null;
             tab.Address = core.Source;
             // uBlock's block page reached without a NavigationStarting of its own: the red warning instead
             if (DangerOf(tab, core.Source) is { } blockedPage)
@@ -1955,6 +1957,7 @@ sealed partial class BrowserForm : Form
         }
     }
 
+    /// <summary>The page's picture, whole or what is on screen, opens in the snapshot editor in a new tab next to it.</summary>
     async void Snapshot(Tab tab, bool full)
     {
         if (tab.Core is not { } core) return;
@@ -1974,20 +1977,78 @@ sealed partial class BrowserForm : Form
             MessageBox.Show(this, L.T("Не удалось снять страницу.\n\n") + ex.Message, "LiteBro", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
-        var host = Uri.TryCreate(tab.Site, UriKind.Absolute, out var u) && u.Host.Length > 0 ? u.Host : "page";
+        var editor = await CreateTabAsync(null);
+        if (editor?.Core is not { } edit) return;
+        editor.Shot = png;
+        editor.ShotSite = tab.Site;
+        editor.ShotTitle = ShareTitle(tab);
+        editor.ShotFull = full;
+        editor.ShotTime = DateTime.Now;
+        Add(editor, front: true, tab);
+        edit.Navigate(ShotPage.Url);
+    }
+
+    /// <summary>
+    /// The snapshot editor saves its picture: PNG or JPEG as the page made it, PDF printed from the page itself
+    /// (its print style shows the picture alone).
+    /// </summary>
+    async void SaveShot(Tab tab, string format, string? data)
+    {
+        if (tab.Core is not { } core || !ShotPage.Is(core.Source)) return;
+        byte[]? bytes = null;
+        if (format != "pdf")
+        {
+            try { bytes = Convert.FromBase64String(data ?? ""); }
+            catch (FormatException) { return; }
+            if (bytes.Length == 0) return;
+        }
+        var ext = format == "jpg" ? "jpg" : format == "pdf" ? "pdf" : "png";
         using var dialog = new SaveFileDialog
         {
-            Title = full ? L.T("Снимок страницы целиком") : L.T("Снимок видимой части"),
-            FileName = host + "-" + DateTime.Now.ToString("yyyy-MM-dd-HHmmss") + ".png",
-            Filter = "PNG (*.png)|*.png",
+            Title = L.T("Сохранить снимок"),
+            FileName = ShotPage.FileName(tab, ext),
+            Filter = ext == "jpg" ? "JPEG (*.jpg)|*.jpg" : ext == "pdf" ? "PDF (*.pdf)|*.pdf" : "PNG (*.png)|*.png",
             InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        try { File.WriteAllBytes(dialog.FileName, png); }
+        try
+        {
+            if (bytes != null) File.WriteAllBytes(dialog.FileName, bytes);
+            else
+            {
+                var settings = core.Environment.CreatePrintSettings();
+                settings.MarginTop = settings.MarginBottom = settings.MarginLeft = settings.MarginRight = 0;
+                settings.ShouldPrintHeaderAndFooter = false;
+                settings.ShouldPrintBackgrounds = true;
+                if (!await core.PrintToPdfAsync(dialog.FileName, settings)) throw new IOException(L.T("Движок не смог напечатать страницу в PDF."));
+            }
+        }
         catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
         {
             MessageBox.Show(this, L.T("Не удалось записать файл.\n\n") + ex.Message, "LiteBro", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
         }
+        core.PostWebMessageAsJson(ProjectStore.Json.Serialize(new Dictionary<string, object> { ["type"] = "shotSaved", ["file"] = Path.GetFileName(dialog.FileName) }));
+    }
+
+    /// <summary>The editor's picture into the clipboard, as other programs paste it.</summary>
+    void CopyShot(Tab tab, string? data)
+    {
+        if (tab.Core is not { } core || !ShotPage.Is(core.Source)) return;
+        bool ok = false;
+        try
+        {
+            using var stream = new MemoryStream(Convert.FromBase64String(data ?? ""));
+            using var image = Image.FromStream(stream);
+            var item = new DataObject();
+            item.SetImage(image);
+            // PNG too: programs that read it keep the colours exact
+            item.SetData("PNG", false, new MemoryStream(stream.ToArray()));
+            Clipboard.SetDataObject(item, true);
+            ok = true;
+        }
+        catch (Exception ex) when (ex is FormatException || ex is ArgumentException || ex is ExternalException || ex is OutOfMemoryException) { }
+        core.PostWebMessageAsJson(ProjectStore.Json.Serialize(new Dictionary<string, object> { ["type"] = "shotCopied", ["ok"] = ok }));
     }
 
     /// <summary>A format in the "Save as" dialog: one the engine writes (Kind), or one written here (Own).</summary>
@@ -2715,6 +2776,8 @@ sealed partial class BrowserForm : Form
             if (SiteProject(tab)?.Site.NoFreeze == true) continue;
             // Nor a site whose storage a storage page shows: it reads it from the live page
             if (tabs.Any(t => t.StorageOf == tab)) continue;
+            // Nor a snapshot editor: what was drawn on it lives only in the page
+            if (tab.Shot != null) continue;
             // A page Chromium refused to pause is busy with something (a call, say): it is not closed either
             if (tab.Suspended && App.Current.S.UnloadAfter > 0 && now - since >= UnloadAfter) Unload(tab);
             else if (!tab.Suspended && now - since >= SuspendAfter) Suspend(tab, core);
@@ -3535,7 +3598,7 @@ sealed partial class BrowserForm : Form
         var path = new Uri(e.Request.Uri).AbsolutePath;
         // Only the pages themselves open anywhere (a frame of another site included, which frame-ancestors then refuses);
         // their data (a console's text, the journal, icons) goes to the browser's own pages alone
-        bool document = path is "/" or NetPage.Path or Dev.Path or StoragePage.Path or "/term"
+        bool document = path is "/" or NetPage.Path or Dev.Path or StoragePage.Path or ShotPage.Path or "/term"
             || (ProgramLog.Parse(path, out bool isText) != null && !isText) || ProfilePage.Parse(path) != null;
         if (!(sender is CoreWebView2 asker && Home.Is(asker.Source))
             && (e.ResourceContext != CoreWebView2WebResourceContext.Document || !document))
@@ -3564,6 +3627,14 @@ sealed partial class BrowserForm : Form
             e.Response = env.CreateWebResourceResponse(Dev.Html(), 200, "OK", ProgramLog.Headers);
         else if (path == StoragePage.Path)
             e.Response = env.CreateWebResourceResponse(StoragePage.Html(), 200, "OK", ProgramLog.Headers);
+        else if (path == ShotPage.Path)
+            e.Response = env.CreateWebResourceResponse(ShotPage.Html(), 200, "OK", ShotPage.Headers);
+        // The snapshot goes only to the editor of the tab that holds it
+        else if ((path == ShotPage.ImagePath || path == ShotPage.InfoPath)
+            && tabs.FirstOrDefault(t => ReferenceEquals(t.Core, sender)) is { Shot: { } shot } shotTab && ShotPage.Is(shotTab.Core?.Source))
+            e.Response = path == ShotPage.ImagePath
+                ? env.CreateWebResourceResponse(new MemoryStream(shot, false), 200, "OK", ShotPage.ImageHeaders)
+                : env.CreateWebResourceResponse(ProgramLog.Bytes(ShotPage.Info(shotTab)), 200, "OK", ProgramLog.JsonHeaders);
         else if (ProfilePage.Parse(path) != null)
             e.Response = env.CreateWebResourceResponse(ProfilePage.Html(), 200, "OK", ProgramLog.Headers);
         else if (path == NetPage.Path + "/log")
@@ -3623,6 +3694,7 @@ sealed partial class BrowserForm : Form
         if (path == NetPage.Path) return "net";
         if (path == Dev.Path) return "dev";
         if (path == StoragePage.Path) return "storage";
+        if (path == ShotPage.Path) return "shot";
         if (path == "/term") return "term";
         if (ProfilePage.Parse(path) != null) return "profile";
         return ProgramLog.Parse(path, out bool text) != null && !text ? "console" : "";
@@ -3640,7 +3712,7 @@ sealed partial class BrowserForm : Form
         ["netClear"] = new[] { "net" }, ["netExport"] = new[] { "net" }, ["mockFrom"] = new[] { "net" }, ["mockOpen"] = new[] { "net" },
         ["mockSave"] = new[] { "net" }, ["mockOn"] = new[] { "net" }, ["mockDelete"] = new[] { "net" },
         ["dev"] = new[] { "dev" }, ["lang"] = new[] { "dev" }, ["devReset"] = new[] { "dev" }, ["settingsReset"] = new[] { "dev" },
-        ["storage"] = new[] { "storage" }, ["permsOpen"] = new[] { "dev" }, ["setting"] = new[] { "dev" }, ["adBlockOpen"] = new[] { "dev" }, ["scriptsOpen"] = new[] { "dev" },
+        ["storage"] = new[] { "storage" }, ["shotSave"] = new[] { "shot" }, ["shotCopy"] = new[] { "shot" }, ["permsOpen"] = new[] { "dev" }, ["setting"] = new[] { "dev" }, ["adBlockOpen"] = new[] { "dev" }, ["scriptsOpen"] = new[] { "dev" },
         ["updateCheck"] = new[] { "dev" }, ["updateInstall"] = new[] { "dev" }, ["claudeConnect"] = new[] { "dev" },
         ["termStart"] = new[] { "term" }, ["termIn"] = new[] { "term" }, ["termSize"] = new[] { "term" },
         ["termCopy"] = new[] { "term" }, ["termPaste"] = new[] { "term" },
@@ -3749,6 +3821,15 @@ sealed partial class BrowserForm : Form
             case "mockDelete" when Text("id") is { } deleted:
                 MockStore.Delete(deleted);
                 App.Current.ApplyNet();
+                break;
+            case "shotSave" when Text("format") is "png" or "jpg" or "pdf" && tab.Shot != null:
+                var shotFormat = Text("format")!;
+                var shotData = Text("data");
+                BeginInvoke(new Action(() => SaveShot(tab, shotFormat, shotData)));
+                break;
+            case "shotCopy" when tab.Shot != null:
+                var copied = Text("data");
+                BeginInvoke(new Action(() => CopyShot(tab, copied)));
                 break;
             case "storage" when StoragePage.Is(e.Source) && tab.StorageOf is { } site:
                 StorageOp(tab, site, m);
@@ -4175,6 +4256,12 @@ sealed partial class BrowserForm : Form
             e.IsBrowserAcceleratorKeyEnabled = false;
             return;
         }
+        // The snapshot editor saves (Ctrl+S) and prints (Ctrl+P) its picture, not the page around it
+        if ((keys == (Keys.Control | Keys.S) || keys == (Keys.Control | Keys.P)) && tabs.FirstOrDefault(t => t.Ctl == sender) is { Shot: not null })
+        {
+            e.IsBrowserAcceleratorKeyEnabled = false;
+            return;
+        }
         var action = Shortcut(keys);
         if (action == null) return;
         e.Handled = true;
@@ -4329,18 +4416,18 @@ sealed partial class BrowserForm : Form
         {
             e.Handled = true;
             var target = e.Uri;
-            var from = tabs.FirstOrDefault(t => t.Core == sender);
+            var from = tabs.FirstOrDefault(t => ReferenceEquals(t.Core, sender));
             BeginInvoke(new Action(() => OpenNewTab(target, from)));
             return;
         }
         // The project's popup rule («Настройка профиля»): none, or only the ones a click opens
-        if (tabs.FirstOrDefault(t => t.Core == sender) is { } asking && SiteProject(asking)?.Site.Popups is { Length: > 0 } popups
+        if (tabs.FirstOrDefault(t => ReferenceEquals(t.Core, sender)) is { } asking && SiteProject(asking)?.Site.Popups is { Length: > 0 } popups
             && (popups == "none" || !e.IsUserInitiated))
         {
             e.Handled = true;
             return;
         }
-        var openerTab = tabs.FirstOrDefault(t => t.Core == sender);
+        var openerTab = tabs.FirstOrDefault(t => ReferenceEquals(t.Core, sender));
         // A window onto a dangerous site is not opened at all: the red shield says so and can still show it
         if (SafeSites.Check(e.Uri) is var kind && kind != SafeSites.Kind.None)
         {
@@ -4361,7 +4448,7 @@ sealed partial class BrowserForm : Form
         {
             // A new window shares its opener's profile (the engine wants it so, and a login popup needs its cookies)
             // and its project, so that the site does not move it into another tile's profile
-            var opener = tabs.FirstOrDefault(t => t.Core == sender);
+            var opener = tabs.FirstOrDefault(t => ReferenceEquals(t.Core, sender));
             var tab = await CreateTabAsync(null, opener?.Profile ?? "");
             if (tab?.Core is not { } core) return;
             tab.LastProject = opener?.LastProject;

@@ -1007,3 +1007,42 @@ LiteBro не стал открывать	LiteBro did not open
 Блокировать всплывающие окна без клика	Block popups without a click
 Окно или вкладка, которые сайт открывает сам, без вашего клика, не открываются: на панели на несколько секунд появляется красный щит, по клику на него окно можно открыть. Окна входа через Google и другие сайты открываются по клику, их это не трогает.	A window or tab a site opens by itself, without your click, does not open: a red shield shows on the toolbar for a while, and a click on it can open the window. Sign-in windows of Google and other sites open on a click and are not affected.
 Инструменты → Устройство	Tools → Device
+Перо (P)	Pen (P)
+Маркер (M)	Highlighter (M)
+Линия (L)	Line (L)
+Стрелка (A)	Arrow (A)
+Прямоугольник (R)	Rectangle (R)
+Овал (O)	Ellipse (O)
+Текст (T)	Text (T)
+Скрыть: размыть кусок (B)	Hide: pixelate an area (B)
+Обрезать (C)	Crop (C)
+Тонко (1)	Thin (1)
+Средне (2)	Medium (2)
+Толсто (3)	Thick (3)
+Отменить (Ctrl+Z)	Undo (Ctrl+Z)
+Повторить (Ctrl+Y)	Redo (Ctrl+Y)
+Убрать все правки	Remove all edits
+Вписать по ширине (0)	Fit to width (0)
+По ширине	Fit
+Настоящий размер (Ctrl+колёсико — масштаб)	Actual size (Ctrl+wheel to zoom)
+Загружаю снимок…	Loading the snapshot…
+Сохранить PNG	Save PNG
+Распечатать	Print
+Убрать обрезку	Remove crop
+Подсказки	Tips
+Ровная линия, квадрат или круг	Straight line, square or circle
+Готово с текстом, Shift+Enter — новая строка	Finish the text, Shift+Enter for a new line
+Отменить то, что рисуется	Cancel what is being drawn
+Отменить правку	Undo an edit
+Ctrl+колёсико	Ctrl+wheel
+Сохраняется то, что внутри обрезки, со всеми правками. Снимок никуда не отправляется.	What is inside the crop is saved, with all edits. The snapshot is not sent anywhere.
+Свой цвет	Custom colour
+Не получилось:	Failed:
+Копирую…	Copying…
+Сохранено:	Saved:
+Скопировано в буфер обмена	Copied to the clipboard
+Не удалось скопировать: буфер занят другой программой	Could not copy: another program holds the clipboard
+Снимок:	Snapshot:
+Снимка здесь больше нет: снимите страницу заново.	The snapshot is gone: capture the page again.
+Сохранить снимок	Save snapshot
+Снимок страницы целиком в редакторе: рисование, текст, обрезка, затем PNG, JPG или PDF (снимок видимой части — в меню «Инструменты» и в правом клике «Другие инструменты»)	Full page snapshot in an editor: drawing, text, crop, then PNG, JPG or PDF (the visible part is in the “Tools” menu and in the right-click “More tools”)

@@ -1,0 +1,647 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Снимок страницы</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #eef0f3; --fg: #1d2026; --muted: #697080; --card: #ffffff; --line: rgba(0, 0, 0, .10);
+  --stage: #e2e5ea; --dot: rgba(0, 0, 0, .07); --hover: rgba(127, 127, 127, .14); --on: rgba(31, 157, 85, .16);
+  --accent: #1f9d55; --accent-fg: #ffffff; --danger: #d9434b; --text: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 4px 14px rgba(0, 0, 0, .06);
+}
+@media (prefers-color-scheme: dark) {
+  /* Soft graphite, not black: easier on the eyes next to bright screenshots */
+  :root { --bg: #1b1d22; --fg: #dfe2e8; --muted: #8d93a1; --card: #24272e; --line: rgba(255, 255, 255, .08);
+    --stage: #16181c; --dot: rgba(255, 255, 255, .045); --hover: rgba(255, 255, 255, .07); --on: rgba(61, 214, 140, .14);
+    --accent: #2f9e66; --shadow: 0 1px 2px rgba(0, 0, 0, .25), 0 6px 20px rgba(0, 0, 0, .25); }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--text); }
+body { display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
+header { display: flex; align-items: center; gap: 14px; padding: 14px 22px; border-bottom: 1px solid var(--line); min-width: 0; }
+header svg { flex: none; color: var(--accent); }
+h1 { margin: 0; font-size: 18px; font-weight: 600; white-space: nowrap; }
+#where { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+main { display: grid; grid-template-columns: 1fr 290px; min-height: 0; }
+#left { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
+/* Tools */
+#tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.group { display: flex; align-items: center; gap: 2px; padding: 2px; background: var(--card); border: 1px solid var(--line); border-radius: 9px; }
+.sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+button { font: 13px var(--text); color: inherit; background: transparent; border: 0; border-radius: 7px; cursor: pointer; }
+.tool { width: 34px; height: 32px; display: grid; place-items: center; color: var(--muted); }
+.tool:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.tool.on { background: var(--on); color: var(--accent); }
+.tool:disabled { opacity: .35; cursor: default; }
+.tool svg { width: 18px; height: 18px; }
+.swatch { width: 22px; height: 22px; margin: 0 2px; border-radius: 50%; border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .25); }
+.swatch.on { border-color: var(--fg); }
+#custom { position: relative; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; cursor: pointer; color: var(--muted); }
+#custom:hover { background: var(--hover); }
+#custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+.size i { display: block; border-radius: 50%; background: currentColor; }
+.zoom { padding: 0 10px; height: 32px; color: var(--muted); }
+.zoom:hover { background: var(--hover); color: var(--fg); }
+#zoomText { min-width: 46px; text-align: center; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+/* The picture */
+#stage { overflow: auto; background-color: var(--stage); background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+  background-size: 16px 16px; padding: 28px; min-height: 0; }
+#paper { position: relative; margin: 0 auto; width: max-content; box-shadow: var(--shadow), 0 0 0 1px var(--line); border-radius: 3px; }
+#paper canvas { display: block; }
+#draft { position: absolute; left: 0; top: 0; touch-action: none; }
+#paper.crosshair #draft { cursor: crosshair; }
+#paper.texting #draft { cursor: text; }
+#note { position: absolute; margin: 0; padding: 0; border: 1px dashed currentColor; outline: none; background: transparent;
+  font-weight: 600; font-family: var(--text); line-height: 1.25; resize: none; overflow: hidden; white-space: pre; min-width: 2ch; }
+#loading { display: grid; place-items: center; height: 100%; color: var(--muted); }
+/* Actions */
+aside { border-left: 1px solid var(--line); padding: 18px 18px 22px; overflow: auto; display: grid; align-content: start; gap: 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 8px; box-shadow: var(--shadow); }
+.card h2 { margin: 0 0 2px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.act { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; text-align: left; }
+.act:hover:not(:disabled) { background: var(--hover); }
+.act:disabled { opacity: .45; cursor: default; }
+.act svg { width: 18px; height: 18px; flex: none; color: var(--muted); }
+.act span { flex: 1; }
+.act kbd, .keys kbd { font: 11.5px Consolas, monospace; color: var(--muted); }
+.act.main { background: var(--accent); color: var(--accent-fg); border-color: transparent; font-weight: 600; }
+.act.main svg, .act.main kbd { color: inherit; opacity: .85; }
+.act.main:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pair .act { justify-content: center; }
+.pair .act span { flex: none; }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12.5px; color: var(--muted); margin: 0; }
+.keys dd { margin: 0; }
+#status { min-height: 20px; font-size: 12.5px; color: var(--accent); }
+#status.bad { color: var(--danger); }
+#cropBar { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--muted); }
+#cropBar button { padding: 4px 10px; border: 1px solid var(--line); }
+#cropBar button:hover { background: var(--hover); }
+#print { display: none; }
+@media (max-width: 860px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; } aside { border-left: 0; border-top: 1px solid var(--line); max-height: 40vh; } }
+@media print {
+  @page { margin: 0; }
+  html, body { height: auto; overflow: visible; background: #fff; display: block; }
+  body > :not(#print) { display: none !important; }
+  #print { display: block; width: 100%; }
+}
+</style>
+</head>
+<body>
+<header>
+  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg>
+  <h1>Снимок страницы</h1>
+  <div id="where"></div>
+</header>
+<main>
+  <div id="left">
+    <div id="tools">
+      <div class="group" id="toolGroup">
+        <button class="tool" data-tool="pen" title="Перо (P)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg></button>
+        <button class="tool" data-tool="marker" title="Маркер (M)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14l-3 3v3h3l3-3"/><path d="M9 14l7-9 4 4-9 7z"/><path d="M4 21h16" opacity=".5"/></svg></button>
+        <button class="tool" data-tool="line" title="Линия (L)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 19L19 5"/></svg></button>
+        <button class="tool on" data-tool="arrow" title="Стрелка (A)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19L18 6"/><path d="M10 6h8v8"/></svg></button>
+        <button class="tool" data-tool="rect" title="Прямоугольник (R)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg></button>
+        <button class="tool" data-tool="ellipse" title="Овал (O)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg></button>
+        <button class="tool" data-tool="text" title="Текст (T)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 6V5h14v1M12 5v14M9 19h6"/></svg></button>
+        <button class="tool" data-tool="blur" title="Скрыть: размыть кусок (B)"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1" opacity=".6"/><rect x="15" y="4" width="5" height="5" rx="1" opacity=".35"/><rect x="4" y="15" width="5" height="5" rx="1" opacity=".35"/><rect x="15" y="15" width="5" height="5" rx="1"/></svg></button>
+        <button class="tool" data-tool="crop" title="Обрезать (C)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M2 6h14a2 2 0 0 1 2 2v14"/></svg></button>
+      </div>
+      <div class="group" id="colors"></div>
+      <div class="group" id="sizes">
+        <button class="tool size" data-size="0" title="Тонко (1)"><i style="width:4px;height:4px"></i></button>
+        <button class="tool size on" data-size="1" title="Средне (2)"><i style="width:7px;height:7px"></i></button>
+        <button class="tool size" data-size="2" title="Толсто (3)"><i style="width:11px;height:11px"></i></button>
+      </div>
+      <div class="group">
+        <button class="tool" id="undo" title="Отменить (Ctrl+Z)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+        <button class="tool" id="redo" title="Повторить (Ctrl+Y)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
+        <button class="tool" id="clear" title="Убрать все правки" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+      </div>
+      <div class="group">
+        <button class="zoom" id="fit" title="Вписать по ширине (0)">По ширине</button>
+        <span id="zoomText"></span>
+        <button class="zoom" id="real" title="Настоящий размер (Ctrl+колёсико — масштаб)">1:1</button>
+      </div>
+    </div>
+    <div id="stage">
+      <div id="loading">Загружаю снимок…</div>
+      <div id="paper" class="crosshair" hidden>
+        <canvas id="main"></canvas>
+        <canvas id="draft"></canvas>
+        <textarea id="note" spellcheck="false" hidden></textarea>
+      </div>
+    </div>
+  </div>
+  <aside>
+    <div class="card">
+      <h2>Сохранить</h2>
+      <button class="act main" id="savePng" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Сохранить PNG</span><kbd>Ctrl+S</kbd></button>
+      <div class="pair">
+        <button class="act" id="saveJpg" disabled><span>JPG</span></button>
+        <button class="act" id="savePdf" disabled><span>PDF</span></button>
+      </div>
+      <button class="act" id="copy" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span>Копировать</span><kbd>Ctrl+C</kbd></button>
+      <button class="act" id="printIt" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2"/><rect x="7" y="14" width="10" height="6"/></svg><span>Распечатать</span><kbd>Ctrl+P</kbd></button>
+      <div id="cropBar" hidden><span id="cropText"></span><button id="uncrop">Убрать обрезку</button></div>
+      <div id="status" role="status"></div>
+    </div>
+    <div class="card">
+      <h2>Подсказки</h2>
+      <dl class="keys">
+        <dt><kbd>Shift</kbd></dt><dd>Ровная линия, квадрат или круг</dd>
+        <dt><kbd>Enter</kbd></dt><dd>Готово с текстом, Shift+Enter — новая строка</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Отменить то, что рисуется</dd>
+        <dt><kbd>Ctrl+Z</kbd></dt><dd>Отменить правку</dd>
+        <dt><kbd>Ctrl+колёсико</kbd></dt><dd>Масштаб</dd>
+      </dl>
+      <div class="muted" style="font-size:12.5px;color:var(--muted)">Сохраняется то, что внутри обрезки, со всеми правками. Снимок никуда не отправляется.</div>
+    </div>
+  </aside>
+</main>
+<img id="print" alt="">
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const post = m => window.chrome.webview.postMessage(m);
+const main = $("main"), draft = $("draft"), paper = $("paper"), stage = $("stage"), note = $("note");
+const mc = main.getContext("2d"), dc = draft.getContext("2d");
+const COLORS = ["#e5484d", "#f5a524", "#f7d046", "#3dd68c", "#3b9eff", "#a78bfa", "#ffffff", "#16181c"];
+
+let base = null, W = 0, H = 0, unit = 1;
+let tool = "arrow", color = COLORS[0], size = 1, zoom = 1, fitMode = true;
+let items = [], undone = [];     // what was drawn, in order; a crop is an item too
+let drawing = null;              // the shape being drawn
+let busy = false;
+
+// Line widths and text sizes grow with the picture: a 4K or a phone-sized shot looks the same
+const widthOf = s => [2, 4, 8][s] * unit;
+const fontOf = s => [16, 24, 40][s] * unit;
+
+function cropOf(list = items) {
+  for (let n = list.length - 1; n >= 0; n--) if (list[n].t === "crop") return list[n].r;
+  return null;
+}
+
+// ---- drawing ----
+function stroke(c, it) {
+  c.save();
+  c.strokeStyle = c.fillStyle = it.c;
+  c.lineWidth = it.w;
+  c.lineCap = c.lineJoin = "round";
+  switch (it.t) {
+    case "pen":
+    case "marker": {
+      if (it.t === "marker") { c.globalAlpha = .38; c.lineCap = "square"; c.lineJoin = "round"; }
+      const p = it.p;
+      c.beginPath();
+      c.moveTo(p[0], p[1]);
+      if (p.length === 2) c.lineTo(p[0] + .01, p[1]);
+      for (let n = 2; n < p.length - 2; n += 2) {
+        // Smooth through midpoints
+        const mx = (p[n] + p[n + 2]) / 2, my = (p[n + 1] + p[n + 3]) / 2;
+        c.quadraticCurveTo(p[n], p[n + 1], mx, my);
+      }
+      if (p.length > 2) c.lineTo(p[p.length - 2], p[p.length - 1]);
+      c.stroke();
+      break;
+    }
+    case "line":
+      c.beginPath(); c.moveTo(it.x1, it.y1); c.lineTo(it.x2, it.y2); c.stroke();
+      break;
+    case "arrow": {
+      const a = Math.atan2(it.y2 - it.y1, it.x2 - it.x1), len = Math.hypot(it.x2 - it.x1, it.y2 - it.y1);
+      const head = Math.min(len * .6, Math.max(it.w * 4, 12 * unit));
+      const bx = it.x2 - Math.cos(a) * head * .8, by = it.y2 - Math.sin(a) * head * .8;
+      c.beginPath(); c.moveTo(it.x1, it.y1); c.lineTo(bx, by); c.stroke();
+      c.beginPath();
+      c.moveTo(it.x2, it.y2);
+      c.lineTo(it.x2 - Math.cos(a - .45) * head, it.y2 - Math.sin(a - .45) * head);
+      c.lineTo(it.x2 - Math.cos(a + .45) * head, it.y2 - Math.sin(a + .45) * head);
+      c.closePath(); c.fill();
+      break;
+    }
+    case "rect": {
+      const r = box(it);
+      c.beginPath(); c.roundRect ? c.roundRect(r.x, r.y, r.w, r.h, Math.min(it.w, r.w / 2, r.h / 2)) : c.rect(r.x, r.y, r.w, r.h); c.stroke();
+      break;
+    }
+    case "ellipse": {
+      const r = box(it);
+      c.beginPath(); c.ellipse(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, r.h / 2, 0, 0, Math.PI * 2); c.stroke();
+      break;
+    }
+    case "text": {
+      c.font = `600 ${it.s}px "Segoe UI Variable Text", "Segoe UI", sans-serif`;
+      c.textBaseline = "top";
+      // A thin outline of the opposite brightness keeps the words readable on any background
+      c.strokeStyle = light(it.c) ? "rgba(0,0,0,.55)" : "rgba(255,255,255,.7)";
+      c.lineWidth = Math.max(2, it.s / 9);
+      it.text.split("\n").forEach((row, n) => {
+        const y = it.y + n * it.s * 1.25;
+        c.strokeText(row, it.x, y);
+        c.fillText(row, it.x, y);
+      });
+      break;
+    }
+    case "blur": {
+      // Pixels: what is under it can not be read back, as a soft blur sometimes can
+      const r = clip(box(it));
+      if (r.w < 1 || r.h < 1) break;
+      const cell = Math.max(6, Math.round(10 * unit));
+      const sw = Math.max(1, Math.ceil(r.w / cell)), sh = Math.max(1, Math.ceil(r.h / cell));
+      const tmp = new OffscreenCanvas(sw, sh), t = tmp.getContext("2d");
+      t.imageSmoothingQuality = "high";
+      t.drawImage(c.canvas, r.x, r.y, r.w, r.h, 0, 0, sw, sh);
+      c.imageSmoothingEnabled = false;
+      c.drawImage(tmp, 0, 0, sw, sh, r.x, r.y, r.w, r.h);
+      break;
+    }
+  }
+  c.restore();
+}
+
+function light(hex) {
+  const v = parseInt(hex.slice(1), 16);
+  return ((v >> 16 & 255) * .299 + (v >> 8 & 255) * .587 + (v & 255) * .114) > 150;
+}
+
+function box(it) {
+  return { x: Math.min(it.x1, it.x2), y: Math.min(it.y1, it.y2), w: Math.abs(it.x2 - it.x1), h: Math.abs(it.y2 - it.y1) };
+}
+
+function clip(r) {
+  const x = Math.max(0, Math.round(r.x)), y = Math.max(0, Math.round(r.y));
+  return { x, y, w: Math.min(W, Math.round(r.x + r.w)) - x, h: Math.min(H, Math.round(r.y + r.h)) - y };
+}
+
+/** The picture with every edit, from the start (after undo). */
+function redraw() {
+  mc.drawImage(base, 0, 0);
+  for (const it of items) if (it.t !== "crop") stroke(mc, it);
+}
+
+/** The layer above: what is being drawn and the shade outside the crop. */
+function redrawDraft() {
+  dc.clearRect(0, 0, W, H);
+  const crop = drawing && drawing.t === "crop" ? box(drawing) : cropOf();
+  if (crop && crop.w > 0 && crop.h > 0) {
+    dc.save();
+    dc.fillStyle = "rgba(10, 12, 16, .55)";
+    dc.beginPath();
+    dc.rect(0, 0, W, H);
+    dc.rect(crop.x, crop.y, crop.w, crop.h);
+    dc.fill("evenodd");
+    dc.strokeStyle = "#ffffff";
+    dc.lineWidth = Math.max(1, unit * 1.5);
+    dc.setLineDash([6 * unit, 4 * unit]);
+    dc.strokeRect(crop.x, crop.y, crop.w, crop.h);
+    dc.restore();
+  }
+  if (drawing && drawing.t !== "crop") {
+    if (drawing.t === "blur") {
+      const r = box(drawing);
+      dc.save();
+      dc.fillStyle = "rgba(127, 127, 127, .25)";
+      dc.strokeStyle = "rgba(255, 255, 255, .9)";
+      dc.lineWidth = unit;
+      dc.setLineDash([4 * unit, 3 * unit]);
+      dc.fillRect(r.x, r.y, r.w, r.h);
+      dc.strokeRect(r.x, r.y, r.w, r.h);
+      dc.restore();
+    } else stroke(dc, drawing);
+  }
+}
+
+function changed() {
+  $("undo").disabled = !items.length;
+  $("redo").disabled = !undone.length;
+  $("clear").disabled = !items.length;
+  const crop = cropOf();
+  $("cropBar").hidden = !crop;
+  if (crop) $("cropText").textContent = Math.round(crop.w) + " × " + Math.round(crop.h);
+  redrawDraft();
+}
+
+function add(it) {
+  items.push(it);
+  undone = [];
+  if (it.t !== "crop") stroke(mc, it);
+  changed();
+}
+
+function undo() {
+  if (!items.length) return;
+  undone.push(items.pop());
+  redraw();
+  changed();
+}
+
+function redo() {
+  if (!undone.length) return;
+  const it = undone.pop();
+  items.push(it);
+  if (it.t !== "crop") stroke(mc, it);
+  changed();
+}
+
+// ---- pointer ----
+function at(e) {
+  const r = draft.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+}
+
+/** Shift: lines at steps of 45 degrees, squares and circles. */
+function constrain(d, p, shift) {
+  let x = p.x, y = p.y;
+  if (shift) {
+    const dx = x - d.x1, dy = y - d.y1;
+    if (d.t === "line" || d.t === "arrow") {
+      const a = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * Math.PI / 4, len = Math.hypot(dx, dy);
+      x = d.x1 + Math.cos(a) * len; y = d.y1 + Math.sin(a) * len;
+    } else {
+      const s = Math.max(Math.abs(dx), Math.abs(dy));
+      x = d.x1 + Math.sign(dx || 1) * s; y = d.y1 + Math.sign(dy || 1) * s;
+    }
+  }
+  if (d.t === "crop" || d.t === "blur") { x = Math.max(0, Math.min(W, x)); y = Math.max(0, Math.min(H, y)); }
+  d.x2 = x; d.y2 = y;
+}
+
+draft.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || !base) return;
+  if (!note.hidden) { finishText(); return; }
+  const p = at(e);
+  if (tool === "text") { startText(p); e.preventDefault(); return; }
+  draft.setPointerCapture(e.pointerId);
+  if (tool === "pen" || tool === "marker")
+    drawing = { t: tool, c: color, w: tool === "marker" ? widthOf(size) * 4 : widthOf(size), p: [p.x, p.y] };
+  else
+    drawing = { t: tool, c: color, w: widthOf(size), x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+  redrawDraft();
+});
+
+draft.addEventListener("pointermove", e => {
+  if (!drawing) return;
+  const p = at(e);
+  if (drawing.p) {
+    const q = drawing.p, lx = q[q.length - 2], ly = q[q.length - 1];
+    if (Math.hypot(p.x - lx, p.y - ly) < unit) return;
+    q.push(p.x, p.y);
+  } else constrain(drawing, p, e.shiftKey);
+  redrawDraft();
+});
+
+function endDraw(e) {
+  if (!drawing) return;
+  const d = drawing;
+  drawing = null;
+  if (e && e.type === "pointerup" && !d.p) constrain(d, at(e), e.shiftKey);
+  const tiny = d.p ? false : Math.hypot(d.x2 - d.x1, d.y2 - d.y1) < 3 * unit;
+  if (d.t === "crop") {
+    if (!tiny) {
+      const r = clip(box(d));
+      if (r.w >= 8 && r.h >= 8) add({ t: "crop", r });
+    }
+    redrawDraft();
+    return;
+  }
+  if (tiny) { redrawDraft(); return; }
+  add(d);
+}
+draft.addEventListener("pointerup", endDraw);
+// The click that places a text keeps the focus in its box
+draft.addEventListener("mousedown", e => { if (tool === "text" || !note.hidden) e.preventDefault(); });
+draft.addEventListener("pointercancel", () => { drawing = null; redrawDraft(); });
+
+// ---- text ----
+let noteAt = null;
+function startText(p) {
+  noteAt = { x: p.x, y: p.y, s: fontOf(size), c: color };
+  note.value = "";
+  note.hidden = false;
+  placeNote();
+  note.style.color = color;
+  fitNote();
+  note.focus();
+}
+
+function placeNote() {
+  if (!noteAt) return;
+  const k = draft.getBoundingClientRect().width / W;
+  note.style.left = noteAt.x * k + "px";
+  note.style.top = noteAt.y * k + "px";
+  note.style.fontSize = noteAt.s * k + "px";
+}
+
+function fitNote() {
+  note.style.width = "0"; note.style.height = "0";
+  note.style.width = Math.max(note.scrollWidth + 4, 24) + "px";
+  note.style.height = note.scrollHeight + "px";
+}
+
+function finishText(keep = true) {
+  if (note.hidden) return;
+  const text = note.value.replace(/\s+$/, "");
+  note.hidden = true;
+  if (keep && text && noteAt) add({ t: "text", x: noteAt.x, y: noteAt.y, s: noteAt.s, c: noteAt.c, text });
+  noteAt = null;
+}
+
+note.addEventListener("input", fitNote);
+note.addEventListener("keydown", e => {
+  e.stopPropagation();
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finishText(); }
+  else if (e.key === "Escape") { e.preventDefault(); finishText(false); }
+});
+note.addEventListener("blur", () => finishText());
+
+// ---- tools, colours, sizes ----
+function pick(t) {
+  finishText();
+  tool = t;
+  for (const b of document.querySelectorAll("[data-tool]")) b.classList.toggle("on", b.dataset.tool === t);
+  paper.classList.toggle("texting", t === "text");
+  paper.classList.toggle("crosshair", t !== "text");
+}
+for (const b of document.querySelectorAll("[data-tool]")) b.addEventListener("click", () => pick(b.dataset.tool));
+
+function setColor(c) {
+  color = c;
+  for (const s of document.querySelectorAll(".swatch")) s.classList.toggle("on", s.dataset.c === c);
+  if (!note.hidden && noteAt) { noteAt.c = c; note.style.color = c; }
+}
+for (const c of COLORS) {
+  const b = document.createElement("button");
+  b.className = "swatch"; b.dataset.c = c; b.style.background = c; b.title = c;
+  b.addEventListener("click", () => setColor(c));
+  $("colors").append(b);
+}
+{
+  const label = document.createElement("label");
+  label.id = "custom"; label.title = "Свой цвет";
+  label.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><input type="color">';
+  label.querySelector("input").addEventListener("input", e => setColor(e.target.value));
+  $("colors").append(label);
+}
+setColor(color);
+
+function setSize(s) {
+  size = s;
+  for (const b of document.querySelectorAll("[data-size]")) b.classList.toggle("on", +b.dataset.size === s);
+}
+for (const b of document.querySelectorAll("[data-size]")) b.addEventListener("click", () => setSize(+b.dataset.size));
+
+$("undo").addEventListener("click", undo);
+$("redo").addEventListener("click", redo);
+$("clear").addEventListener("click", () => { if (!items.length) return; undone = items.reverse(); items = []; redraw(); changed(); });
+$("uncrop").addEventListener("click", () => add({ t: "crop", r: null }));
+
+// ---- zoom ----
+function applyZoom() {
+  if (!base) return;
+  if (fitMode) {
+    const room = stage.clientWidth - 56;
+    zoom = Math.min(1 / devicePixelRatio, room / W);
+  }
+  zoom = Math.max(.05, Math.min(4, zoom));
+  const w = Math.round(W * zoom) + "px", h = Math.round(H * zoom) + "px";
+  for (const c of [main, draft]) { c.style.width = w; c.style.height = h; }
+  $("zoomText").textContent = Math.round(zoom * devicePixelRatio * 100) + "%";
+  placeNote();
+}
+$("fit").addEventListener("click", () => { fitMode = true; applyZoom(); });
+$("real").addEventListener("click", () => { fitMode = false; zoom = 1 / devicePixelRatio; applyZoom(); });
+addEventListener("resize", () => { if (fitMode) applyZoom(); });
+stage.addEventListener("wheel", e => {
+  if (!e.ctrlKey || !base) return;
+  e.preventDefault();
+  const before = draft.getBoundingClientRect();
+  const fx = (e.clientX - before.left) / before.width, fy = (e.clientY - before.top) / before.height;
+  fitMode = false;
+  zoom *= e.deltaY < 0 ? 1.12 : 1 / 1.12;
+  applyZoom();
+  // Keep the point under the mouse where it was
+  const after = draft.getBoundingClientRect();
+  stage.scrollLeft += after.left + fx * after.width - e.clientX;
+  stage.scrollTop += after.top + fy * after.height - e.clientY;
+}, { passive: false });
+
+// ---- output ----
+function result(type) {
+  finishText();
+  const crop = cropOf() || { x: 0, y: 0, w: W, h: H };
+  const out = document.createElement("canvas");
+  out.width = crop.w; out.height = crop.h;
+  const c = out.getContext("2d");
+  if (type === "image/jpeg") { c.fillStyle = "#ffffff"; c.fillRect(0, 0, crop.w, crop.h); }
+  c.drawImage(main, crop.x, crop.y, crop.w, crop.h, 0, 0, crop.w, crop.h);
+  return new Promise(done => out.toBlob(done, type, .92));
+}
+
+const base64 = blob => new Promise((done, fail) => {
+  const r = new FileReader();
+  r.onload = () => done(String(r.result).split(",")[1] || "");
+  r.onerror = () => fail(r.error);
+  r.readAsDataURL(blob);
+});
+
+function say(text, bad = false) {
+  const s = $("status");
+  s.textContent = text;
+  s.classList.toggle("bad", bad);
+  clearTimeout(say.t);
+  say.t = setTimeout(() => { s.textContent = ""; }, 5000);
+}
+
+async function run(job) {
+  if (busy || !base) return;
+  busy = true;
+  document.body.style.cursor = "progress";
+  try { await job(); }
+  catch (err) { say("Не получилось: " + (err && err.message || err), true); }
+  finally { busy = false; document.body.style.cursor = ""; }
+}
+
+async function toPrint() {
+  const img = $("print");
+  if (img.src) URL.revokeObjectURL(img.src);
+  img.src = URL.createObjectURL(await result("image/png"));
+  await img.decode();
+}
+
+const save = format => run(async () => {
+  if (format === "pdf") { await toPrint(); post({ type: "shotSave", format }); return; }
+  const blob = await result(format === "jpg" ? "image/jpeg" : "image/png");
+  post({ type: "shotSave", format, data: await base64(blob) });
+});
+const copy = () => run(async () => {
+  say("Копирую…");
+  post({ type: "shotCopy", data: await base64(await result("image/png")) });
+});
+const printIt = () => run(async () => { await toPrint(); print(); });
+
+$("savePng").addEventListener("click", () => save("png"));
+$("saveJpg").addEventListener("click", () => save("jpg"));
+$("savePdf").addEventListener("click", () => save("pdf"));
+$("copy").addEventListener("click", copy);
+$("printIt").addEventListener("click", printIt);
+
+window.chrome.webview.addEventListener("message", e => {
+  const m = e.data || {};
+  if (m.type === "shotSaved") say("Сохранено: " + m.file);
+  else if (m.type === "shotCopied") say(m.ok ? "Скопировано в буфер обмена" : "Не удалось скопировать: буфер занят другой программой", !m.ok);
+});
+
+// ---- keys ----
+const KEYS = { p: "pen", m: "marker", l: "line", a: "arrow", r: "rect", o: "ellipse", t: "text", b: "blur", c: "crop" };
+addEventListener("keydown", e => {
+  if (e.target === note) return;
+  const code = e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : e.code.startsWith("Digit") ? e.code.slice(5) : "";
+  if (e.ctrlKey && !e.altKey) {
+    // By the key's place: on the Russian layout e.key is a Cyrillic letter
+    if (code === "z" && !e.shiftKey) undo();
+    else if (code === "y" || (code === "z" && e.shiftKey)) redo();
+    else if (code === "s") save(e.shiftKey ? "jpg" : "png");
+    else if (code === "c" && !getSelection().toString()) copy();
+    else if (code === "p") printIt();
+    else return;
+    e.preventDefault();
+    return;
+  }
+  if (e.altKey || e.metaKey) return;
+  if (e.key === "Escape") { drawing = null; redrawDraft(); return; }
+  if (KEYS[code]) { pick(KEYS[code]); e.preventDefault(); }
+  else if (code === "1" || code === "2" || code === "3") setSize(+code - 1);
+  else if (code === "0") { fitMode = true; applyZoom(); }
+});
+
+// ---- the picture ----
+(async () => {
+  try {
+    const [info, blob] = await Promise.all([
+      fetch("/shot/info").then(r => r.ok ? r.json() : {}),
+      fetch("/shot/image").then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }),
+    ]);
+    base = await createImageBitmap(blob);
+    W = base.width; H = base.height;
+    unit = Math.max(1, W / 1400);
+    for (const c of [main, draft]) { c.width = W; c.height = H; }
+    redraw();
+    $("where").textContent = [info.title, info.site && info.site !== info.title ? info.site : "", W + " × " + H].filter(Boolean).join(" · ");
+    if (info.title) document.title = "Снимок: " + info.title;
+    $("loading").hidden = true;
+    paper.hidden = false;
+    for (const b of document.querySelectorAll(".act")) b.disabled = false;
+    applyZoom();
+    changed();
+  } catch (err) {
+    $("loading").textContent = "Снимка здесь больше нет: снимите страницу заново.";
+  }
+})();
+</script>
+</body>
+</html>

@@ -62,6 +62,11 @@ sealed class Tab
     public Image? Icon;
     /// <summary>The site tab whose storage this tab's storage page shows; set only by the browser when it opens the page.</summary>
     public Tab? StorageOf;
+    /// <summary>The picture this tab's snapshot editor shows (PNG), where and when it was taken; set only by the browser.</summary>
+    public byte[]? Shot;
+    public string ShotSite = "", ShotTitle = "";
+    public bool ShotFull;
+    public DateTime ShotTime;
     /// <summary>The «только localhost» request filter (the browser's or the project's) is in place on the current WebView.</summary>
     public bool NetFilter;
     /// <summary>The request filters of the mocks (MockStore) in place on the current WebView.</summary>
